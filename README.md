@@ -12,6 +12,12 @@ A private nightly diary and multi-era paper journal shelf for **Rosewood OS**.
 
 A Pocket ROM by CC (SKU `cc.dry`), shared as part of [me & grok](https://github.com/meandgrok).
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/rosediary-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/rosediary-light.png">
+  <img alt="roseDIARY showing the December 28 diary entry with a moon prompt and an illustrated cottage, beside a list of earlier nights." src="docs/screenshots/rosediary-light.png" width="100%">
+</picture>
+
 ## What it is
 
 - **Midnight Folio & Daylight Vellum:** a bound folio inside the Rosewood window in Orbital Obsidian (dark) and Solar Alabaster (light), with subtle Rose Linen dirty-watercolor margin washes.
