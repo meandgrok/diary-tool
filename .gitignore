@@ -1,0 +1,11 @@
+store/
+data/
+tmp/
+shots/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+*.rom
+*.rom.sha256
+.DS_Store

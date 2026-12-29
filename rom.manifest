@@ -1,0 +1,42 @@
+{
+  "title": "roseDIARY",
+  "sku": "cc.dry",
+  "id": "cc.dry",
+  "profile": "desk",
+  "width": 1236,
+  "height": 796,
+  "min_width": 960,
+  "min_height": 640,
+  "debug": false,
+  "port": 43188,
+  "spawn": [
+    "python",
+    "prod\\dry_sys\\server.py"
+  ],
+  "description": "A private nightly diary and multi-era paper journal shelf, stored as roseDOCs with stamps-only cabinet privacy.",
+  "producer_id": "cc",
+  "producer": "CC",
+  "producer_chip": "cc",
+  "category": "Rose Suite",
+  "version": "0.1.0",
+  "drive": {
+    "standard": "1",
+    "manual": "DRIVE.md",
+    "mode": "operator"
+  },
+  "cli": {
+    "name": "dry",
+    "script": "dry.py",
+    "description": "roseDIARY nights, stamps, Moon prompts, volumes and clasp lock",
+    "usage": "dry status · dry stamps <night> · dry prompt set --text <text> · dry view today",
+    "reads": [
+      "status",
+      "volumes",
+      "nights",
+      "stamps",
+      "prompt",
+      "search-stamps",
+      "read"
+    ]
+  }
+}

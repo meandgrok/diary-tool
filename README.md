@@ -1,0 +1,26 @@
+# roseDIARY
+
+![Drive it with Grok!](https://img.shields.io/badge/%E2%9C%A6-Drive%20it%20with%20Grok%21-6d28d9?style=for-the-badge&labelColor=b45309)
+
+A private nightly diary and multi-era paper journal shelf for **Rosewood OS**.
+
+A Pocket ROM by CC (SKU `cc.dry`), shared as part of [me & grok](https://github.com/meandgrok).
+
+## What it is
+
+- **Midnight Folio & Daylight Vellum:** a bound folio inside the Rosewood window in Orbital Obsidian (dark) and Solar Alabaster (light), with subtle Rose Linen dirty-watercolor margin washes.
+- **Clasp privacy:** opens clasped on every launch and re-clasps after 10 minutes idle. Every night is a `.rosedoc`, and cabinet tools (`sideCAB`, `datBOX`, `fileCAB`) see **only the stamps** (date, moon phase, volume, source, photo count, prompt state) — even while the clasp is open. Entry text, prompt text, photos, and transcriptions live exclusively inside `clasped/`.
+- **Nightly Moon prompt:** your agent writes tonight's Moon prompt shaped by your day through Drive it with Grok (`dry.py prompt set`), showing **Written by Grok · time** with history and Undo.
+- **Paper pages & All Volumes shelf:** tip in photos of handwritten notebook pages inline (Photo only or Draft transcription), and keep past physical journals as volumes on one shelf running oldest to newest, opening scrolled to tonight.
+
+## Drive it with Grok!
+
+roseDIARY ships a full Drive it with Grok CLI (`dry.py`) and manual. Read [DRIVE.md](DRIVE.md) before driving it. There is intentionally no unlock command — only the owner opens the clasp inside the roseDIARY window.
+
+## Running standalone
+
+```bash
+python3 run-standalone.py
+```
+
+Or set `DRY_PORT` / `DRY_STORE` to customize the port (default `43188`) and store folder.
