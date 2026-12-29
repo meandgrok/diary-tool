@@ -26,12 +26,59 @@ from dry_sys.store import (  # noqa: E402
     NotFoundError,
     OwnerAskedError,
     PromptExistsError,
+    RevisionConflictError,
     today_str,
 )
 
 
 def _json_bytes(obj: Any) -> bytes:
     return json.dumps(obj, ensure_ascii=False).encode("utf-8")
+
+
+_LOOPBACK_NAMES = ("127.0.0.1", "localhost", "[::1]")
+
+
+def _authority(value: str, origin: bool, port: int):
+    import re as _re
+    if not value or value != value.strip():
+        return None
+    m = _re.fullmatch(r"(?:http://)?(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9.-]+)(?::([0-9]{1,5}))?", value)
+    if not m:
+        return None
+    if origin and not value.lower().startswith("http://"):
+        return None
+    if not origin and "://" in value:
+        return None
+    host = m.group(1).lower()
+    if host not in _LOOPBACK_NAMES:
+        return None
+    p = int(m.group(2)) if m.group(2) is not None else 80
+    if p != int(port):
+        return None
+    return host, p
+
+
+def local_request_ok(headers, port: int) -> bool:
+    """Same check the Rosewood host uses for its Drive API (f0d0c0f): the Host must be this
+    server's loopback address and port, and any Origin must match it. A local program can
+    still send these headers itself; this only stops other web pages and DNS-rebinding hosts."""
+    hosts = headers.get_all("Host") or []
+    if len(hosts) != 1:
+        return False
+    host = _authority(hosts[0], False, port)
+    if host is None:
+        return False
+    origins = headers.get_all("Origin") or []
+    if origins:
+        if len(origins) != 1:
+            return False
+        o = _authority(origins[0], True, port)
+        if o is None or o != host:
+            return False
+    site = str(headers.get("Sec-Fetch-Site") or "").lower()
+    if site in ("cross-site", "same-site"):
+        return False
+    return True
 
 
 class DiaryHandler(BaseHTTPRequestHandler):
@@ -79,6 +126,8 @@ class DiaryHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": False, "error": str(err)}, status=409)
         elif isinstance(err, OwnerAskedError):
             self._send_json({"ok": False, "error": str(err)}, status=403)
+        elif isinstance(err, RevisionConflictError):
+            self._send_json({"ok": False, "error": str(err), **getattr(err, "detail", {})}, status=409)
         elif isinstance(err, NotFoundError):
             self._send_json({"ok": False, "error": str(err)}, status=404)
         elif isinstance(err, DiaryError):
@@ -119,6 +168,11 @@ class DiaryHandler(BaseHTTPRequestHandler):
                 self._send_json({"ok": True, "night": self.store.get_stamps(target)})
                 return
 
+            if path == "/api/entry/history":
+                target = (qs.get("target") or ["today"])[0]
+                self._send_json({"ok": True, "history": self.store.entry_history(target)})
+                return
+
             if path == "/api/search":
                 q = (qs.get("q") or [""])[0]
                 hits = self.store.search_full_open(q)
@@ -148,6 +202,9 @@ class DiaryHandler(BaseHTTPRequestHandler):
                 return
 
             # Static files
+            if path == "/favicon.ico":
+                self._send_file(STATIC_DIR / "favicon.svg", "image/svg+xml")
+                return
             if path in ("/", "/index.html"):
                 self._send_file(STATIC_DIR / "index.html", "text/html")
                 return
@@ -166,6 +223,9 @@ class DiaryHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
+        if not local_request_ok(self.headers, self.server.server_address[1]):
+            self._send_json({"ok": False, "error": "roseDIARY only accepts changes from its own window on this computer."}, status=403)
+            return
         try:
             body = self._read_json()
 
@@ -193,6 +253,7 @@ class DiaryHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/entry/write":
+                base_rev = body.get("base_rev")
                 res = self.store.write_entry(
                     target=body.get("target") or "today",
                     mode=body.get("mode") or "set",
@@ -200,6 +261,8 @@ class DiaryHandler(BaseHTTPRequestHandler):
                     after=body.get("after"),
                     by=body.get("by") or "owner",
                     from_ui=True,
+                    base_rev=int(base_rev) if isinstance(base_rev, int) and not isinstance(base_rev, bool) else None,
+                    resolution=str(body.get("resolution") or ""),
                 )
                 self._send_json(res)
                 return

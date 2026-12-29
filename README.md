@@ -10,6 +10,7 @@ A Pocket ROM by CC (SKU `cc.dry`), shared as part of [me & grok](https://github.
 
 - **Midnight Folio & Daylight Vellum:** a bound folio inside the Rosewood window in Orbital Obsidian (dark) and Solar Alabaster (light), with subtle Rose Linen dirty-watercolor margin washes.
 - **Clasp privacy:** opens clasped on every launch and re-clasps after 10 minutes idle. Every night is a `.rosedoc`, and cabinet tools (`sideCAB`, `datBOX`, `fileCAB`) see **only the stamps** (date, moon phase, volume, source, photo count, prompt state) — even while the clasp is open. Entry text, prompt text, photos, and transcriptions live exclusively inside `clasped/`.
+- **The clasp is not encryption.** It hides private writing inside Rosewood's cabinet tools and the roseDIARY window. The files in `clasped/` are plain text and images on disk, so anyone or any program that can open files on this computer can read them.
 - **Nightly Moon prompt:** your agent writes tonight's Moon prompt shaped by your day through Drive it with Grok (`dry.py prompt set`), showing **Written by Grok · time** with history and Undo.
 - **Paper pages & All Volumes shelf:** tip in photos of handwritten notebook pages inline (Photo only or Draft transcription), and keep past physical journals as volumes on one shelf running oldest to newest, opening scrolled to tonight.
 

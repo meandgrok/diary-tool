@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -48,6 +49,11 @@ class OwnerAskedError(DiaryError):
 
 class NotFoundError(DiaryError):
     exit_code: int = 5
+
+
+class RevisionConflictError(DiaryError):
+    """A save was based on an older revision; disk was not changed."""
+
 
 
 class EditingConflictError(DiaryError):
@@ -112,6 +118,39 @@ def _cover_markdown(title: str) -> str:
     )
 
 
+_ENTRY_LOCK = threading.RLock()
+
+
+STAMP_ORDER = [
+    "diary.date", "diary.moon", "diary.moon_illum", "diary.volume", "diary.volume_title",
+    "diary.era", "diary.page", "diary.source", "diary.photos", "diary.transcription",
+    "diary.prompt", "diary.privacy",
+]
+CRATE_OK = re.compile(r"^crate\.[0-9A-Fa-f]{16}$")
+
+
+def _fields_dict(fields: Any) -> Dict[str, Any]:
+    """IO stamp fields as {label: value}. Accepts the cabinet list form and the old mapping form."""
+    if isinstance(fields, dict):
+        return dict(fields)
+    out: Dict[str, Any] = {}
+    if isinstance(fields, list):
+        for row in fields:
+            if isinstance(row, dict) and row.get("label") is not None:
+                out[str(row.get("label"))] = row.get("value")
+    return out
+
+
+def _fields_list(fields: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Cabinet list form that sideCAB and datBOX read: [{type, label, value}, ...]."""
+    keys = [k for k in STAMP_ORDER if k in fields] + [k for k in fields if k not in STAMP_ORDER]
+    return [{"type": "input", "label": str(k), "value": "" if fields[k] is None else str(fields[k])} for k in keys]
+
+
+def _cabinet_crate(seed: str) -> str:
+    return "crate." + hashlib.sha1(seed.encode("utf-8")).hexdigest()[:16].upper()
+
+
 class DiaryStore:
     def __init__(self, root: Optional[Path | str] = None):
         if root is None:
@@ -135,6 +174,7 @@ class DiaryStore:
             self._seed_empty_live_volume()
         if not self.state_file.is_file():
             self._save_state(self._default_state())
+        self._migrate_cabinet_format()
 
     def _seed_empty_live_volume(self) -> None:
         vol_id = "vol-01-winter-2026"
@@ -155,6 +195,33 @@ class DiaryStore:
             "roman": "I",
         }
         (vdir / "volume.yaml").write_text(_yaml_dump(meta), encoding="utf-8")
+
+    def _migrate_cabinet_format(self) -> None:
+        """Rewrite stamp files of existing nights into the cabinet formats sideCAB and datBOX read.
+        Stamps only: clasped/ is never touched."""
+        try:
+            vols = [p for p in self.volumes_dir.iterdir() if p.is_dir()]
+        except OSError:
+            return
+        for v in vols:
+            for d in self._volume_doc_dirs(v):
+                try:
+                    mp = d / "meta.yaml"
+                    if mp.is_file():
+                        meta = _yaml_load(mp)
+                        io = meta.get("io") if isinstance(meta, dict) else None
+                        if isinstance(io, dict) and isinstance(io.get("fields"), dict):
+                            io["fields"] = _fields_list(io["fields"])
+                            mp.write_text(_yaml_dump(meta), encoding="utf-8")
+                    rp = d / "rosedoc.yaml"
+                    if rp.is_file():
+                        rd = _yaml_load(rp)
+                        crate = str((rd or {}).get("crate") or "")
+                        if isinstance(rd, dict) and not CRATE_OK.match(crate):
+                            rd["crate"] = _cabinet_crate(crate or str(d.resolve()))
+                            rp.write_text(_yaml_dump(rd), encoding="utf-8")
+                except Exception:
+                    continue
 
     def _default_state(self) -> Dict[str, Any]:
         return {
@@ -273,7 +340,7 @@ class DiaryStore:
             sources = set()
             for d in docs:
                 m = _yaml_load(d / "meta.yaml")
-                io_f = (m.get("io") or {}).get("fields") or {}
+                io_f = _fields_dict((m.get("io") or {}).get("fields"))
                 src = io_f.get("diary.source", "typed")
                 if src:
                     sources.add(src)
@@ -369,8 +436,9 @@ class DiaryStore:
         for d in self._volume_doc_dirs(Path(vol["path"])):
             mp = d / "meta.yaml"
             m = _yaml_load(mp)
-            io_f = m.setdefault("io", {}).setdefault("fields", {})
+            io_f = _fields_dict((m.get("io") or {}).get("fields"))
             io_f["diary.volume_title"] = new_title
+            m.setdefault("io", {})["fields"] = _fields_list(io_f)
             mp.write_text(_yaml_dump(m), encoding="utf-8")
         return self.resolve_volume(vol["id"])
 
@@ -418,7 +486,7 @@ class DiaryStore:
         (ndir / "clasped" / "photos").mkdir(parents=True, exist_ok=True)
         moon = moon_for_date(date_str)
         title = format_date_title(date_str)
-        crate_id = f"dry-{doc_key}-{uuid.uuid4().hex[:8]}"
+        crate_id = "crate." + uuid.uuid4().hex[:16].upper()
         if page_num is None:
             existing = self._volume_doc_dirs(Path(vol["path"]))
             page_num = len(existing)
@@ -457,6 +525,7 @@ class DiaryStore:
                 }
             ],
         }
+        meta_yaml["io"]["fields"] = _fields_list(meta_yaml["io"]["fields"])
         (ndir / "meta.yaml").write_text(_yaml_dump(meta_yaml), encoding="utf-8")
         (ndir / "cu-tags.yaml").write_text(_yaml_dump({"tags": [moon["tag"]]}), encoding="utf-8")
 
@@ -488,7 +557,8 @@ class DiaryStore:
         """Update only exposed stamps in meta.yaml and cu-tags.yaml. Never leak body/prompt text."""
         mp = ndir / "meta.yaml"
         meta = _yaml_load(mp)
-        io_f = meta.setdefault("io", {}).setdefault("fields", {})
+        io_f = _fields_dict((meta.get("io") or {}).get("fields"))
+        meta.setdefault("io", {})
         date_str = str(io_f.get("diary.date") or ndir.stem)
         moon = moon_for_date(date_str)
         io_f["diary.moon"] = moon["name"]
@@ -531,6 +601,7 @@ class DiaryStore:
         io_f["diary.privacy"] = "private · clasped"
         # Ensure word_count is never written
         io_f.pop("diary.word_count", None)
+        meta["io"]["fields"] = _fields_list(io_f)
         mp.write_text(_yaml_dump(meta), encoding="utf-8")
 
         # Keep cover file.md clean
@@ -559,10 +630,10 @@ class DiaryStore:
         rd = _yaml_load(ndir / "rosedoc.yaml")
         meta = _yaml_load(ndir / "meta.yaml")
         tdata = _yaml_load(ndir / "cu-tags.yaml")
-        io_f = (meta.get("io") or {}).get("fields") or {}
+        io_f = _fields_dict((meta.get("io") or {}).get("fields"))
         date_str = str(io_f.get("diary.date") or ndir.stem)
         moon = moon_for_date(date_str)
-        is_night = re.match(r"^d{4}-d{2}-d{2}$", ndir.stem) is not None
+        is_night = re.match(r"^\d{4}-\d{2}-\d{2}$", ndir.stem) is not None
         vol_id = io_f.get("diary.volume") or ndir.parent.name
         stable_id = rd.get("id") or (f"night:{date_str}" if is_night else f"page:{vol_id}:{ndir.stem}")
         return {
@@ -606,7 +677,7 @@ class DiaryStore:
             d = t[6:].strip()
             _dt.date.fromisoformat(d)
             return self._find_date_or_raise(d, create=create_if_today)
-        if re.match(r"^d{4}-d{2}-d{2}$", t):
+        if re.match(r"^\d{4}-\d{2}-\d{2}$", t):
             _dt.date.fromisoformat(t)
             return self._find_date_or_raise(t, create=create_if_today)
         if t.startswith("page:"):
@@ -717,9 +788,29 @@ class DiaryStore:
             "prompt_history_count": len(payload.get("prompt_history") or []),
             "photos": payload.get("photos") or [],
             "updated_at": payload.get("updated_at") or "",
+            "entry_rev": int(payload.get("entry_rev") or 0),
+            "entry_history_count": len(payload.get("entry_history") or []),
         }
 
     # ---------- Status ----------
+
+    def _content_seq(self) -> str:
+        """Opaque change marker for prompt/photo changes, built from payload mtimes and sizes. No private text."""
+        parts = []
+        try:
+            for v in sorted(self.volumes_dir.iterdir()):
+                if not v.is_dir():
+                    continue
+                for d in self._volume_doc_dirs(v):
+                    pp = d / "clasped" / "payload.dry"
+                    try:
+                        stt = pp.stat()
+                        parts.append(f"{stt.st_mtime_ns}:{stt.st_size}")
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+        return hashlib.sha1("|".join(parts).encode()).hexdigest()[:16]
 
     def status(self) -> Dict[str, Any]:
         st = self._load_state()
@@ -739,7 +830,10 @@ class DiaryStore:
             "tonight_prompt_at": ps.get("at_display"),
             "active_view": st.get("active_view"),
             "view_seq": st.get("view_seq", 0),
+            "toast_seq": int(st.get("toast_seq", 0)),
             "last_toast": st.get("last_toast"),
+            "tonight_prompt_rev": ps.get("rev", 0),
+            "content_seq": self._content_seq(),
             "auto_lock_minutes": AUTO_LOCK_SECONDS // 60,
         }
 
@@ -837,13 +931,15 @@ class DiaryStore:
 
         if replaced and not from_ui:
             st = self._load_state()
+            tseq = int(st.get("toast_seq", 0)) + 1
+            st["toast_seq"] = tseq
             st["last_toast"] = {
                 "message": "Tonight's prompt was replaced",
                 "action": "prompt_undo",
                 "date": d,
-                "seq": int(st.get("view_seq", 0)) + 1,
+                "seq": tseq,
+                "toast_seq": tseq,
             }
-            st["view_seq"] = int(st.get("view_seq", 0)) + 1
             self._save_state(st)
 
         return {
@@ -889,6 +985,23 @@ class DiaryStore:
         by: str = "owner",
         owner_asked: bool = False,
         from_ui: bool = False,
+        base_rev: Optional[int] = None,
+        resolution: str = "",
+    ) -> Dict[str, Any]:
+        with _ENTRY_LOCK:
+            return self._write_entry_locked(target, mode, text, after, by, owner_asked, from_ui, base_rev, resolution)
+
+    def _write_entry_locked(
+        self,
+        target: str,
+        mode: str,
+        text: str,
+        after: Optional[int],
+        by: str,
+        owner_asked: bool,
+        from_ui: bool,
+        base_rev: Optional[int],
+        resolution: str,
     ) -> Dict[str, Any]:
         self.require_open()
         st = self._load_state()
@@ -899,6 +1012,33 @@ class DiaryStore:
 
         payload = self._load_payload(ndir)
         cur = payload.get("entry") or ""
+        cur_rev = int(payload.get("entry_rev") or 0)
+
+        if base_rev is not None and int(base_rev) != cur_rev and text != cur:
+            # Stale save from another window: never overwrite disk. Keep the rejected
+            # text in entry_history so both versions stay recoverable.
+            hist = payload.setdefault("entry_history", [])
+            if not any(h.get("text") == text and h.get("kind") == "conflict" for h in hist):
+                hist.append({
+                    "text": text,
+                    "at": _now_local().isoformat(),
+                    "by": by,
+                    "kind": "conflict",
+                    "base_rev": int(base_rev),
+                })
+                self._save_payload(ndir, payload)
+            err = RevisionConflictError("This page was changed in another window. Nothing was overwritten.")
+            err.detail = {
+                "conflict": True,
+                "id": self._read_stamps_from_dir(ndir)["id"],
+                "entry": cur,
+                "entry_rev": cur_rev,
+                "your_text": text,
+            }
+            raise err
+        if base_rev is not None and int(base_rev) != cur_rev and text == cur:
+            return {"ok": True, "id": night_id, "mode": mode, "entry_rev": cur_rev, "unchanged": True,
+                    "stamps": self._read_stamps_from_dir(ndir)["stamps"]}
 
         if mode == "set":
             payload["entry"] = text
@@ -918,10 +1058,31 @@ class DiaryStore:
         else:
             raise DiaryError(f"Unknown write mode: {mode}")
 
+        if payload.get("entry") != cur:
+            if mode != "replace":
+                payload.setdefault("entry_history", []).append({
+                    "text": cur,
+                    "at": _now_local().isoformat(),
+                    "by": by,
+                    "kind": resolution or "edit",
+                })
+            payload["entry_rev"] = cur_rev + 1
         self._save_payload(ndir, payload)
         stamps = self._sync_stamps(ndir, payload)
         self.touch_activity()
-        return {"ok": True, "id": stamps["id"], "mode": mode, "stamps": stamps["stamps"]}
+        return {"ok": True, "id": stamps["id"], "mode": mode, "stamps": stamps["stamps"],
+                "entry_rev": int(payload.get("entry_rev") or 0)}
+
+    def entry_history(self, target: str) -> List[Dict[str, Any]]:
+        """Earlier versions of the entry, newest last. Refused while clasped."""
+        self.require_open()
+        ndir = self.resolve_target(target, create_if_today=True)
+        payload = self._load_payload(ndir)
+        out = []
+        for h in payload.get("entry_history") or []:
+            out.append({"text": h.get("text") or "", "at": h.get("at") or "", "by": h.get("by") or "",
+                        "kind": h.get("kind") or "edit"})
+        return out
 
     # ---------- Photos & Transcription ----------
 
@@ -1095,7 +1256,7 @@ class DiaryStore:
         st["active_view"] = view
         st["view_seq"] = seq
         if mode == "night" and target:
-            label = format_date_title(target) if re.match(r"^d{4}-d{2}-d{2}$", target) else target
+            label = format_date_title(target) if re.match(r"^\d{4}-\d{2}-\d{2}$", target) else target
             st["last_toast"] = {
                 "message": f"Grok opened {label}",
                 "action": "view_undo",

@@ -10,6 +10,8 @@
 
 **Privacy first.** roseDIARY opens clasped. While clasped, cabinet tools (`sideCAB`, `datBOX`, `fileCAB` search) and bots see **only the stamps**. Entry text, prompt text, paper photos, and transcriptions stay hidden inside `clasped/`. `sideCAB` stays stamps-only even while the clasp is open. **There is no command to open the clasp.** Only the owner opens it, inside the roseDIARY window.
 
+**The clasp is not encryption.** It keeps cabinet tools, search, and the clasped window from showing private writing. The files inside `clasped/` are plain text and images on disk, readable by anyone or any program with file access to this computer. roseDIARY refuses browser writes that carry a foreign Origin or a non-local Host, but a local program can still send those headers itself.
+
 ## 2. Connect
 
 Ask the host (or check the installed ROM directory) for roseDIARY's folder and active store path. Never hardcode machine-specific paths.
@@ -99,7 +101,7 @@ Each night is one `.rosedoc` folder inside its volume folder (`volumes/<volume-i
 | `write NIGHT --append TEXT [--by BOT]` | Appends a paragraph to the end of the entry | **Refused** (exit 3) |
 | `write NIGHT --insert TEXT --after N [--by BOT]` | Inserts a paragraph after 1-based paragraph `N` | **Refused** (exit 3) |
 | `photo attach NIGHT (--file PATH \| --latest-snap) [--by BOT]` | Copies paper-page photo into `clasped/photos/`, deduplicating by sha256 | **Refused** (exit 3) |
-| `transcribe PAGE\|NIGHT [--text TEXT] [--by BOT]` | Saves a draft transcription (`diary.transcription = draft`). Never marks `verified` | **Refused** (exit 3) |
+| `transcribe PAGE\|NIGHT [--text TEXT] [--by BOT]` | Saves a draft transcription (`diary.transcription = draft`). Never marks `verified`. It does not read handwriting: without `--text` it only starts a draft for someone to type | **Refused** (exit 3) |
 | `lock` | Closes the clasp. Safe at any time | Already clasped |
 
 ### Owner must explicitly ask
@@ -184,6 +186,13 @@ roseDIARY> night:2026-12-28 (Waning Gibbous 75%)
 prompt> written by grok · 18:02 · rev 1
 not done> none
 ```
+
+## Saving in the window
+
+- The window saves shortly after typing pauses, and at least every 2 seconds during continuous typing. It also saves when the page is hidden, closed, or reloaded.
+- If another window saved the same night first, a stale save does not overwrite it. The window shows both versions inline and asks which to keep. Both stay in `entry_history`.
+- If the server cannot be reached, the window says the words are not saved, keeps them in the open window, and retries. Unsaved words are never written to browser storage. Closing or reloading that window while the server is down loses them.
+- Before the clasp closes or auto-locks, the window tries to save. If it cannot, it holds the unsaved words in memory, hidden while clasped, and shows them again after the owner unlatches.
 
 ## 11. Testing and limitations
 

@@ -246,6 +246,13 @@ def main(argv: List[str] | None = None) -> int:
             data = store.read_night(args.target)
             prompt_str = f"Prompt ({data['prompt']['by']} · {data['prompt']['at_display']}): {data['prompt']['text']}\n\n" if data.get("prompt") else ""
             plain = f"{data['id']} · {data['title']}\n{prompt_str}{data['entry'] or '(empty entry)'}"
+            for ph in data.get("photos") or []:
+                tr = (ph.get("transcription") or "").strip()
+                state_tr = ph.get("transcription_state") or "photo_only"
+                if tr:
+                    plain += f"\n\nTranscription ({ph.get('id')}, {state_tr}):\n{tr}"
+                else:
+                    plain += f"\n\nPhoto {ph.get('id')}: no transcription ({state_tr})"
             return _out(data, as_json, plain)
 
         if args.cmd == "prompt":

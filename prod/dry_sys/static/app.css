@@ -1377,3 +1377,45 @@ body.seated .rw-win-bar { display: none; }
   from { opacity: 1; }
   to { opacity: 0; }
 }
+
+/* Proof fixes: contrast, focus ring, narrow windows, save banners, photo pager */
+.dry-page-foot { color: var(--dry-page-ink-soft); }
+.dry-vol-book[data-cover="kraft-bujo"] { background: linear-gradient(145deg, #6E5638, #54402A); color: #FFF9EE; }
+.dry-vol-book[data-cover="kraft-bujo"] .dry-vol-book-era,
+.dry-vol-book[data-cover="kraft-bujo"] .dry-vol-book-foot,
+.dry-vol-book[data-cover="kraft-bujo"] > div { opacity: 1; }
+.dry-entry-area:focus-visible {
+  outline: 2px solid var(--dry-brass);
+  outline-offset: 4px;
+  border-radius: 3px;
+}
+.dry-save-warn { color: var(--dry-brass); font-weight: 600; }
+.dry-save-banner {
+  border: 1px solid var(--dry-brass);
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--dry-ink);
+  background: var(--dex-role-panel);
+}
+.dry-conflict-note { margin: 6px 0 10px; font-size: 12.5px; color: var(--dry-ink-soft); }
+.dry-conflict-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.dry-conflict-col { border: 1px solid var(--dex-role-edge-soft); border-radius: 8px; padding: 8px 10px; min-width: 0; }
+.dry-conflict-lbl { font-family: "IBM Plex Mono", monospace; font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--dry-ink-soft); margin-bottom: 4px; }
+.dry-conflict-text { white-space: pre-wrap; font-family: "Newsreader", Georgia, serif; font-size: 14px; line-height: 1.5; max-height: 140px; overflow: auto; color: var(--dry-ink); }
+.dry-photo-pager { display: flex; align-items: center; justify-content: center; gap: 10px; margin: 6px 0 2px; }
+.dry-photo-pager-lbl { font-family: "IBM Plex Mono", monospace; font-size: 10.5px; color: var(--dry-page-ink-soft); }
+.dry-snap-help { font-size: 11.5px; color: var(--dry-ink-soft); line-height: 1.4; }
+
+@media (max-width: 959px) {
+  .dry-rail:not(.collapsed) { width: 176px; }
+  .dry-canvas { padding: 12px 12px 16px; overflow-x: auto; }
+  .dry-folio-wrap { min-height: 0; align-items: flex-start; }
+  .dry-folio-cover { min-height: 0; }
+  .dry-spread { grid-template-columns: 1fr; overflow: visible; }
+  .dry-spread::after, .dry-ribbon { display: none; }
+  .dry-page { min-width: 0; }
+  .dry-date-title { white-space: nowrap; }
+  .dry-conflict-cols { grid-template-columns: 1fr; }
+}

@@ -38,6 +38,18 @@
     hasBroadcastOnce: false,
     saveStatus: "Saved · private roseDOC",
     saveTimer: null,
+    draft: null,
+    conflict: null,
+    offline: false,
+    saving: null,
+    saveAgain: false,
+    retryTimer: null,
+    firstDirtyAt: 0,
+    lastDirtySent: null,
+    lastToastSeq: 0,
+    lastContentSeq: null,
+    photoIndex: null,
+    photoNight: null,
   };
 
   function applySkin(mode) {
@@ -50,6 +62,258 @@
 
   function prefersReducedMotion() {
     return window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  }
+
+  // ---------- Saving the entry (autosave, flush, conflicts, recovery) ----------
+  const SAVE_DEBOUNCE_MS = 450;
+  const SAVE_MAX_WAIT_MS = 2000;
+  const SAVE_RETRY_MS = 2500;
+
+  function isPlaceholderDraft(t) {
+    const v = String(t || "").trim();
+    return v.startsWith("[Draft transcription ready for your review") || /^Draft transcription of .* edit to verify\.$/.test(v);
+  }
+
+  function typedTranscription(t) {
+    return isPlaceholderDraft(t) ? "" : (t || "");
+  }
+
+  function nightKey(nd) {
+    return nd ? (nd.id || nd.path || "") : "";
+  }
+
+  function currentEntryText() {
+    const el = document.getElementById("entry-textarea");
+    if (el) return el.value;
+    if (state.draft && state.nightData && state.draft.id === nightKey(state.nightData)) return state.draft.text;
+    return null;
+  }
+
+  function hasUnsaved() {
+    if (state.draft && state.draft.dirty) return true;
+    if (state.conflict) return true;
+    return false;
+  }
+
+  function reportDirty() {
+    const dirty = hasUnsaved();
+    document.documentElement.dataset.dirty = dirty ? "true" : "false";
+    window.__rosewoodDirty = dirty;
+    if (dirty !== state.lastDirtySent) {
+      state.lastDirtySent = dirty;
+      try {
+        if (window.parent && window.parent !== window) {
+          window.parent.postMessage({ type: "rosewood:dirty", desk: "cc.srf", t: "dirty", dirty, rom: "cc.dry", source: "roseDIARY" }, "*");
+        }
+      } catch (_) {}
+    }
+  }
+
+  function setSaveStatus(text, kind) {
+    state.saveStatus = text;
+    const ss = document.getElementById("save-status");
+    if (ss) {
+      ss.textContent = text;
+      ss.classList.toggle("dry-save-warn", kind === "warn");
+    }
+  }
+
+  function showSaveBanner(html) {
+    let el = document.getElementById("dry-save-banner");
+    if (!html) { if (el) el.remove(); return; }
+    const canvas = document.getElementById("dry-canvas");
+    if (!canvas) return;
+    if (!el) {
+      el = document.createElement("div");
+      el.id = "dry-save-banner";
+      el.className = "dry-save-banner";
+      el.setAttribute("role", "status");
+      const strip = canvas.querySelector(".dry-top-strip");
+      if (strip && strip.nextSibling) canvas.insertBefore(el, strip.nextSibling);
+      else canvas.appendChild(el);
+    }
+    el.innerHTML = html;
+  }
+
+  function refreshBanners() {
+    const clasped = !state.status || state.status.clasp !== "open";
+    if (state.draft && state.draft.dirty && clasped) {
+      showSaveBanner("<strong>Your latest words are not saved yet.</strong> They are held in this window, hidden while the clasp is closed, and come back when you unlatch. Keep this window open: closing or reloading it loses them.");
+    } else if (state.draft && state.draft.dirty && state.offline) {
+      showSaveBanner("<strong>Not saved.</strong> roseDIARY can't reach its server, so your latest words are not on disk. They stay in this window and saving retries by itself. Keep this window open: closing or reloading it loses them.");
+    } else if (state.draft && state.draft.dirty && state.draft.claspedRefusal) {
+      showSaveBanner("<strong>Not saved.</strong> The clasp closed before these words were saved. They are held in this window.");
+    } else {
+      showSaveBanner("");
+    }
+  }
+
+  function markEntryDirty(text) {
+    const nd = state.nightData;
+    if (!nd) return;
+    const same = state.draft && state.draft.id === nightKey(nd);
+    state.draft = { id: nightKey(nd), target: nd.id || state.selectedTarget, text, baseRev: same ? state.draft.baseRev : (nd.entry_rev || 0), dirty: true, claspedRefusal: false };
+    if (!state.firstDirtyAt) state.firstDirtyAt = Date.now();
+    setSaveStatus(state.offline ? "Not saved · retrying" : "Saving...", state.offline ? "warn" : "");
+    reportDirty();
+    clearTimeout(state.saveTimer);
+    const waited = Date.now() - state.firstDirtyAt;
+    const delay = Math.max(0, Math.min(SAVE_DEBOUNCE_MS, SAVE_MAX_WAIT_MS - waited));
+    state.saveTimer = setTimeout(() => { flushSave(); }, delay);
+  }
+
+  async function flushSave(opts) {
+    opts = opts || {};
+    clearTimeout(state.saveTimer);
+    state.saveTimer = null;
+    if (state.saving) {
+      state.saveAgain = true;
+      try { await state.saving; } catch (_) {}
+    }
+    if (!state.draft || !state.draft.dirty) return true;
+    if (state.conflict) return false;
+    const d = state.draft;
+    const text = currentEntryText();
+    if (text !== null && d.id === nightKey(state.nightData)) d.text = text;
+    const run = (async () => {
+      try {
+        const res = await apiPost("/api/entry/write", {
+          target: d.target || d.id,
+          mode: "set",
+          text: d.text,
+          base_rev: d.baseRev,
+        }, null, opts.keepalive);
+        state.offline = false;
+        d.claspedRefusal = false;
+        d.baseRev = typeof res.entry_rev === "number" ? res.entry_rev : d.baseRev;
+        if (state.nightData && nightKey(state.nightData) === d.id) {
+          state.nightData.entry = d.text;
+          state.nightData.entry_rev = d.baseRev;
+        }
+        const now = currentEntryText();
+        if (now === null || now === d.text) {
+          d.dirty = false;
+          state.firstDirtyAt = 0;
+          setSaveStatus("Saved · private roseDOC");
+        } else {
+          d.text = now;
+        }
+        state.lastSaveOk = true;
+      } catch (err) {
+        state.lastSaveOk = false;
+        if (err && err.status === 409 && err.data && err.data.conflict) {
+          state.conflict = { id: d.id, target: d.target, mine: d.text, theirs: err.data.entry || "", rev: err.data.entry_rev || 0 };
+          setSaveStatus("Not saved · changed in another window", "warn");
+          render();
+        } else if (err && err.status === 423) {
+          d.claspedRefusal = true;
+          setSaveStatus("Not saved · clasp closed", "warn");
+        } else if (err && err.status && err.status < 500) {
+          setSaveStatus("Not saved · " + (err.message || "refused"), "warn");
+        } else {
+          state.offline = true;
+          setSaveStatus("Not saved · retrying", "warn");
+          scheduleRetry();
+        }
+      }
+      reportDirty();
+      refreshBanners();
+    })();
+    state.saving = run;
+    await run;
+    state.saving = null;
+    if (state.saveAgain) {
+      state.saveAgain = false;
+      if (state.draft && state.draft.dirty && !state.conflict && !state.offline) return flushSave(opts);
+    }
+    return state.lastSaveOk;
+  }
+
+  function scheduleRetry() {
+    if (state.retryTimer) return;
+    state.retryTimer = setTimeout(async () => {
+      state.retryTimer = null;
+      if (state.draft && state.draft.dirty && !state.conflict) {
+        if (state.status && state.status.clasp !== "open") { scheduleRetry(); return; }
+        await flushSave();
+        if (state.offline) scheduleRetry();
+      }
+    }, SAVE_RETRY_MS);
+  }
+
+  // Try to save, but never wait forever on a stalled request.
+  async function flushBeforeLock() {
+    const t = currentEntryText();
+    if (state.draft && state.draft.dirty && t !== null && state.draft.id === nightKey(state.nightData)) state.draft.text = t;
+    if (!(state.draft && state.draft.dirty) || state.conflict) return;
+    await Promise.race([flushSave(), new Promise((r) => setTimeout(r, 2500))]);
+    if (state.draft && state.draft.dirty && t !== null) state.draft.text = t;
+  }
+
+  function flushOnLeave() {
+    if (!state.draft || !state.draft.dirty || state.conflict) return;
+    const d = state.draft;
+    const text = currentEntryText();
+    if (text !== null && d.id === nightKey(state.nightData)) d.text = text;
+    try {
+      fetch("/api/entry/write", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ target: d.target || d.id, mode: "set", text: d.text, base_rev: d.baseRev }),
+        keepalive: true,
+      });
+    } catch (_) {}
+  }
+
+  function renderConflictPanel() {
+    const c = state.conflict;
+    if (!c) return "";
+    return `
+      <section class="dry-inline-sheet dry-conflict" aria-label="Two versions of this page">
+        <div class="dry-inline-hd">
+          <span class="dry-inline-title">This page was changed in another window</span>
+        </div>
+        <p class="dry-conflict-note">Nothing was overwritten. Both versions are kept in this night's history. Choose which one this page keeps.</p>
+        <div class="dry-conflict-cols">
+          <div class="dry-conflict-col"><div class="dry-conflict-lbl">In this window</div><div class="dry-conflict-text">${esc(c.mine)}</div></div>
+          <div class="dry-conflict-col"><div class="dry-conflict-lbl">Saved on disk</div><div class="dry-conflict-text">${esc(c.theirs)}</div></div>
+        </div>
+        <div class="dry-inline-actions">
+          <button type="button" class="rw-btn-quiet" id="btn-conflict-theirs">Use the saved version</button>
+          <button type="button" class="rw-btn-quiet" id="btn-conflict-both">Keep both</button>
+          <button type="button" class="rw-cta" id="btn-conflict-mine">Keep this window's version</button>
+        </div>
+      </section>`;
+  }
+
+  async function resolveConflict(choice) {
+    const c = state.conflict;
+    if (!c) return;
+    let text = c.mine;
+    if (choice === "theirs") text = c.theirs;
+    if (choice === "both") {
+      const a = (c.theirs || "").replace(/\s+$/, "");
+      const b = (c.mine || "").replace(/^\s+/, "");
+      text = a && b ? a + "\n\n" + b : (a || b);
+    }
+    try {
+      const res = await apiPost("/api/entry/write", { target: c.target || c.id, mode: "set", text, base_rev: c.rev, resolution: "conflict-" + choice });
+      state.conflict = null;
+      if (state.draft) { state.draft.dirty = false; state.draft.baseRev = res.entry_rev || 0; state.draft.text = text; }
+      state.firstDirtyAt = 0;
+      await loadSelectedNight();
+      state.saveStatus = "Saved · private roseDOC";
+      render();
+      reportDirty();
+      showToast(choice === "theirs" ? "Kept the saved version · the other is in history" : "Saved · the other version is in history");
+    } catch (err) {
+      if (err && err.status === 409 && err.data && err.data.conflict) {
+        state.conflict = { id: c.id, target: c.target, mine: text, theirs: err.data.entry || "", rev: err.data.entry_rev || 0 };
+        render();
+        return;
+      }
+      showToast("Could not save that choice yet. Both versions are still here.");
+    }
   }
 
   // ---------- API ----------
@@ -65,8 +329,9 @@
     return data;
   }
 
-  async function apiPost(url, body, extraHeaders) {
+  async function apiPost(url, body, extraHeaders, keepalive) {
     return api(url, {
+      keepalive: Boolean(keepalive),
       method: "POST",
       headers: Object.assign({ "Content-Type": "application/json" }, extraHeaders || {}),
       body: JSON.stringify(body || {}),
@@ -202,6 +467,7 @@
       const res = await api(`/api/night?target=${encodeURIComponent(target)}`);
       state.nightData = res.night;
       if (state.status) state.status.clasp = res.clasped ? "clasped" : "open";
+      syncDraftWithLoaded();
       if (state.viewMode === "night" && state.nightData && state.nightData.path) {
         broadcastSideCAB(state.nightData.path);
       }
@@ -234,6 +500,22 @@
     });
   }
 
+
+  function syncDraftWithLoaded() {
+    const nd = state.nightData;
+    if (!nd || state.status && state.status.clasp !== "open") return;
+    const key = nightKey(nd);
+    if (state.draft && state.draft.id === key && state.draft.dirty) return; // keep unsaved words
+    if (state.conflict && state.conflict.id === key) return;
+    state.draft = { id: key, target: nd.id || state.selectedTarget, text: nd.entry || "", baseRev: nd.entry_rev || 0, dirty: false, claspedRefusal: false };
+  }
+
+  function shownEntry(nd) {
+    if (state.conflict && state.conflict.id === nightKey(nd)) return state.conflict.mine;
+    if (state.draft && state.draft.id === nightKey(nd) && state.draft.dirty) return state.draft.text;
+    return nd.entry || "";
+  }
+
   // ---------- Clasp open / lock ----------
   async function unlatchClasp() {
     const book = document.querySelector(".dry-closed-book");
@@ -251,10 +533,20 @@
     await loadSelectedNight();
     render();
     showToast("Clasp unlatched");
+    if (state.draft && state.draft.dirty) {
+      refreshBanners();
+      await flushSave();
+    }
+    refreshBanners();
   }
 
   async function lockClasp() {
     closeMenus();
+    await flushBeforeLock();
+    if (state.draft && state.draft.dirty) {
+      const t = currentEntryText();
+      if (t !== null) state.draft.text = t;
+    }
     await apiPost("/api/clasp/lock", {});
     state.status.clasp = "clasped";
     state.snapOpen = false;
@@ -262,7 +554,9 @@
     state.transcriptionEditing = false;
     await loadSelectedNight();
     render();
-    showToast("Clasp closed");
+    refreshBanners();
+    reportDirty();
+    showToast(state.draft && state.draft.dirty ? "Clasp closed · unsaved words are held in this window" : "Clasp closed");
   }
 
   // ---------- Menus, Popovers, Modals, Tooltips ----------
@@ -458,6 +752,11 @@
   }
 
   async function selectNight(target) {
+    if (state.draft && state.draft.dirty && !state.conflict) await flushSave();
+    if (state.draft && state.draft.dirty) {
+      showToast("These words are not saved yet, so this page stays open.");
+      return;
+    }
     state.viewMode = "night";
     state.selectedTarget = target;
     state.promptEditing = false;
@@ -618,6 +917,7 @@
 
         <main class="dry-canvas" id="dry-canvas">
           ${renderTopStrip(clasped, vol, nd)}
+          ${!clasped && state.conflict ? renderConflictPanel() : ""}
           ${state.snapOpen && !clasped && state.viewMode === "night" ? renderSnapInlineSheet() : ""}
           ${state.importPageOpen && !clasped && vol && !vol.live && state.viewMode === "night" ? renderImportPageInlineSheet(vol) : ""}
           ${state.viewMode === "shelf"
@@ -627,6 +927,8 @@
       </div>
     `;
     wireEvents();
+    refreshBanners();
+    reportDirty();
   }
 
   function renderTopStrip(clasped, vol, nd) {
@@ -729,9 +1031,15 @@
     const moon = nd.moon;
     const pr = nd.prompt;
     const photos = nd.photos || [];
-    const ph = photos.length ? photos[photos.length - 1] : null;
+    if (state.photoNight !== nightKey(nd) || state.photoIndex === null || state.photoIndex >= photos.length) {
+      state.photoNight = nightKey(nd);
+      state.photoIndex = photos.length ? photos.length - 1 : 0;
+    }
+    const photoIdx = Math.max(0, Math.min(state.photoIndex || 0, photos.length - 1));
+    const ph = photos.length ? photos[photoIdx] : null;
+    const isLatestPhoto = photoIdx === photos.length - 1;
     const timeStr = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
-    const wc = wordCount(nd.entry);
+    const wc = wordCount(shownEntry(nd));
 
     let promptAttrHtml = "";
     if (pr && pr.text) {
@@ -800,7 +1108,7 @@
 
               <div class="dry-entry-wrap">
                 <textarea class="dry-entry-area" id="entry-textarea" spellcheck="true"
-                  placeholder="Write tonight's page...">${esc(nd.entry || "")}</textarea>
+                  placeholder="Write tonight's page...">${esc(shownEntry(nd))}</textarea>
               </div>
 
               <div class="dry-page-foot">
@@ -813,7 +1121,7 @@
             <div class="dry-page dry-page-right ${!state.compactFacing ? "" : ""}">
               <div class="dry-facing-hd">
                 <span>FACING SHEET · PAPER PAGE</span>
-                <span>${photos.length ? `${photos.length} PHOTO ATTACHED` : "NO PHOTO YET"}</span>
+                <span>${photos.length ? `${photos.length} ${photos.length === 1 ? "PHOTO" : "PHOTOS"} ATTACHED` : "NO PHOTO YET"}</span>
               </div>
               <div class="dry-facing-body">
                 ${ph ? `
@@ -822,21 +1130,27 @@
                     <span class="dry-pc bl"></span><span class="dry-pc br"></span>
                     <img src="/api/photo/raw/${encodeURIComponent(nd.id)}/${encodeURIComponent(ph.filename)}" alt="Paper journal page" />
                   </div>
+                  ${photos.length > 1 ? `
+                  <div class="dry-photo-pager" role="group" aria-label="Attached photos">
+                    <button type="button" class="rw-btn-quiet" id="btn-photo-prev" ${photoIdx === 0 ? "disabled" : ""} aria-label="Previous photo">‹ Previous</button>
+                    <span class="dry-photo-pager-lbl">Photo ${photoIdx + 1} of ${photos.length}</span>
+                    <button type="button" class="rw-btn-quiet" id="btn-photo-next" ${photoIdx === photos.length - 1 ? "disabled" : ""} aria-label="Next photo">Next ›</button>
+                  </div>` : ""}
                   <div class="dry-caption-bar">
                     <div>
                       <div class="dry-caption-title">Paper journal page · snapped ${esc(ph.attached_display || "")}</div>
                       <div class="dry-caption-sub">Filed beside tonight's typed entry · ${ph.transcription_state === "verified" ? "Transcribed" : ph.transcription_state === "draft" ? "Draft transcription" : "Photo only"}</div>
                     </div>
-                    ${ph.transcription_state !== "verified" ? `
-                      <button type="button" class="rw-btn-quiet" id="btn-transcribe">
-                        ${ph.transcription_state === "draft" ? "Edit / Verify" : "Transcribe"}
+                    ${isLatestPhoto && ph.transcription_state !== "verified" ? `
+                      <button type="button" class="rw-btn-quiet" id="btn-transcribe" data-tip="${ph.transcription_state === "draft" ? "Edit the typed transcription" : "Opens a blank draft for you to type the page yourself. It does not read handwriting."}">
+                        ${ph.transcription_state === "draft" ? "Edit / Verify" : "Type transcription"}
                       </button>
                     ` : ""}
                   </div>
-                  ${(ph.transcription || state.transcriptionEditing) ? `
+                  ${((ph.transcription && !(isLatestPhoto && state.transcriptionEditing && isPlaceholderDraft(ph.transcription))) || (isLatestPhoto && state.transcriptionEditing)) ? `
                     <div class="dry-transcription-box">
                       ${state.transcriptionEditing ? `
-                        <textarea class="dry-prompt-edit-area" id="transcribe-edit-input" spellcheck="true" style="font-style:normal">${esc(ph.transcription || "")}</textarea>
+                        <textarea class="dry-prompt-edit-area" id="transcribe-edit-input" spellcheck="true" style="font-style:normal" placeholder="Type what this paper page says...">${esc(typedTranscription(ph.transcription))}</textarea>
                         <div class="dry-prompt-actions">
                           <button type="button" class="rw-btn-quiet" id="btn-tr-cancel">Cancel</button>
                           <button type="button" class="rw-btn-quiet" id="btn-tr-draft">Save draft</button>
@@ -847,7 +1161,7 @@
                           <span class="dry-state-chip">${ph.transcription_state === "verified" ? "✓ Transcribed" : "Draft"}</span>
                           <button type="button" class="rw-btn-quiet" id="btn-tr-open-edit">Edit text</button>
                         </div>
-                        <div>${esc(ph.transcription)}</div>
+                        <div>${esc(isPlaceholderDraft(ph.transcription) ? "Blank draft. Click Edit text to type what this page says." : ph.transcription)}</div>
                       `}
                     </div>
                   ` : ""}
@@ -960,9 +1274,10 @@
               <input type="radio" name="snap-mode" value="photo" ${!state.snapTranscribe ? "checked" : ""} />
               <span>File photo beside typed entry (Photo only)</span>
             </label>
+            <div class="dry-snap-help">roseDIARY does not read handwriting. The draft option opens an empty transcription box for you to type the page.</div>
             <label class="dry-radio-row">
               <input type="radio" name="snap-mode" value="transcribe" ${state.snapTranscribe ? "checked" : ""} />
-              <span>File + transcribe handwriting (Draft transcription)</span>
+              <span>File + start a blank transcription draft to type yourself</span>
             </label>
             <div class="dry-inline-actions">
               ${state.snapDataUrl ? '<button type="button" class="rw-btn-quiet" id="btn-snap-retake">Retake</button>' : ""}
@@ -991,7 +1306,7 @@
         </div>
         <label class="dry-radio-row">
           <input type="checkbox" id="import-transcribe" />
-          <span>Create draft transcription right away</span>
+          <span>Start a blank transcription draft to type yourself (no handwriting reading)</span>
         </label>
         <div class="dry-inline-actions">
           <button type="button" class="rw-cta" id="btn-import-submit">Add page to volume</button>
@@ -1255,26 +1570,24 @@
       entryEl.addEventListener("input", () => {
         const wcEl = byId("word-count");
         if (wcEl) wcEl.textContent = String(wordCount(entryEl.value));
-        const ss = byId("save-status");
-        if (ss) ss.textContent = "Saving...";
-        clearTimeout(state.saveTimer);
-        state.saveTimer = setTimeout(async () => {
-          try {
-            await apiPost("/api/entry/write", { target: state.nightData.id, mode: "set", text: entryEl.value });
-            state.nightData.entry = entryEl.value;
-            state.saveStatus = "Saved · private roseDOC";
-            const s2 = byId("save-status");
-            if (s2) s2.textContent = state.saveStatus;
-          } catch (_) {}
-        }, 450);
+        if (state.conflict && state.conflict.id === nightKey(state.nightData)) {
+          state.conflict.mine = entryEl.value;
+          reportDirty();
+          return;
+        }
+        markEntryDirty(entryEl.value);
       });
+      entryEl.addEventListener("blur", () => { flushSave(); });
     }
+
+    byId("btn-photo-prev")?.addEventListener("click", () => { state.photoIndex = Math.max(0, (state.photoIndex || 0) - 1); state.transcriptionEditing = false; render(); });
+    byId("btn-photo-next")?.addEventListener("click", () => { const n = (state.nightData.photos || []).length; state.photoIndex = Math.min(n - 1, (state.photoIndex || 0) + 1); state.transcriptionEditing = false; render(); });
 
     // Transcription controls
     byId("btn-transcribe")?.addEventListener("click", async () => {
       const ph = state.nightData.photos[state.nightData.photos.length - 1];
       if (ph && ph.transcription_state === "photo_only") {
-        await apiPost("/api/transcribe", { target: state.nightData.id });
+        await apiPost("/api/transcribe", { target: state.nightData.id, text: "" });
         await loadSelectedNight();
       }
       state.transcriptionEditing = true;
@@ -1300,6 +1613,10 @@
       showToast("Transcription marked verified");
     });
 
+    byId("btn-conflict-mine")?.addEventListener("click", () => resolveConflict("mine"));
+    byId("btn-conflict-theirs")?.addEventListener("click", () => resolveConflict("theirs"));
+    byId("btn-conflict-both")?.addEventListener("click", () => resolveConflict("both"));
+
     // Spread right-click menu
     byId("dry-spread-area")?.addEventListener("contextmenu", (e) => {
       if (e.target.tagName === "TEXTAREA" || e.target.tagName === "INPUT") return;
@@ -1309,7 +1626,18 @@
         { label: "Snap paper page", icon: "camera", kbd: "P", onClick: () => { state.snapOpen = true; render(); } },
       ];
       if (ph && ph.transcription_state !== "verified") {
-        items.push({ label: "Transcribe page", icon: "edit", onClick: () => { state.transcriptionEditing = true; render(); } });
+        items.push({ label: "Type transcription", icon: "edit", onClick: () => { state.transcriptionEditing = true; render(); } });
+      }
+      const volNow = activeVolume();
+      if (!volNow || volNow.live) {
+        items.push({ label: "Edit Moon prompt", icon: "edit", onClick: () => { state.promptEditing = true; render(); byId("prompt-edit-input")?.focus(); } });
+        if ((state.nightData && state.nightData.prompt_history_count || 0) > 0) {
+          items.push({ label: "Undo prompt change", icon: "undo", onClick: async () => {
+            await apiPost("/api/prompt/undo", { date: state.nightData.date });
+            await refreshNightKeepingText();
+            showToast("Restored previous Moon prompt");
+          } });
+        }
       }
       items.push(
         { label: "Cabinet data", icon: "cabinet-info", kbd: "I", onClick: () => toggleCabinetPopover(byId("btn-cabinet")) },
@@ -1508,49 +1836,138 @@
     }
   });
 
-  // Poll for Drive view commands, prompt undo toasts, and server-side 10-min auto-lock
-  setInterval(async () => {
+  function toastFromStatus(st) {
+    const lt = st.last_toast;
+    if (!lt) return;
+    const undoCb = lt.action === "prompt_undo"
+      ? async () => { await apiPost("/api/prompt/undo", { date: lt.date }); await refreshNightKeepingText(); showToast("Restored previous Moon prompt"); }
+      : lt.action === "view_undo" && lt.prev
+        ? async () => {
+            if (lt.prev.mode === "shelf") { state.viewMode = "shelf"; render(); }
+            else if (lt.prev.target) { await selectNight(lt.prev.target); }
+          }
+        : null;
+    showToast(lt.message, "info", undoCb);
+  }
+
+  // Reload the open night from disk without losing words typed in this window or the cursor.
+  async function refreshNightKeepingText() {
+    if (!state.status || state.status.clasp !== "open" || state.viewMode !== "night") return;
+    const el = document.getElementById("entry-textarea");
+    const keep = el ? { value: el.value, start: el.selectionStart, end: el.selectionEnd, focused: document.activeElement === el } : null;
+    if (state.promptEditing) return; // don't disturb an open prompt edit
     try {
-      const st = await api("/api/status");
-      const prevClasp = state.status && state.status.clasp;
-      state.status = st;
-      if (prevClasp === "open" && st.clasp !== "open") {
-        // Auto-locked or locked via dry lock
+      const res = await api(`/api/night?target=${encodeURIComponent(state.selectedTarget || "today")}`);
+      if (res.clasped) return;
+      const nd = res.night;
+      const key = nightKey(nd);
+      const dirtyHere = Boolean(state.draft && state.draft.dirty && state.draft.id === key);
+      state.nightData = nd;
+      if (!dirtyHere && !(state.conflict && state.conflict.id === key)) {
+        state.draft = { id: key, target: nd.id || state.selectedTarget, text: nd.entry || "", baseRev: nd.entry_rev || 0, dirty: false, claspedRefusal: false };
+      }
+      render();
+      const el2 = document.getElementById("entry-textarea");
+      if (el2 && keep && (dirtyHere || (state.conflict && state.conflict.id === key))) {
+        el2.value = keep.value;
+        const wcEl = document.getElementById("word-count");
+        if (wcEl) wcEl.textContent = String(wordCount(el2.value));
+      }
+      if (el2 && keep && keep.focused) {
+        el2.focus();
+        try { el2.setSelectionRange(keep.start, keep.end); } catch (_) {}
+      }
+      const ss = document.getElementById("save-status");
+      if (ss && dirtyHere) ss.textContent = state.saveStatus;
+    } catch (_) {}
+  }
+
+  // Poll for Drive view commands, prompt toasts, content changes, and server-side 10-min auto-lock
+  setInterval(async () => {
+    let st;
+    try {
+      st = await api("/api/status");
+    } catch (_) {
+      // Server unreachable: keep the page and any unsaved words exactly as they are.
+      if (!state.offline) {
+        state.offline = true;
+        if (state.draft && state.draft.dirty) setSaveStatus("Not saved · retrying", "warn");
+        refreshBanners();
+      }
+      return;
+    }
+    const wasOffline = state.offline;
+    state.offline = false;
+    const prevClasp = state.status && state.status.clasp;
+    state.status = st;
+    if (state.lastContentSeq === null) state.lastContentSeq = st.content_seq;
+    if (prevClasp === "open" && st.clasp !== "open") {
+      // Auto-locked or locked via dry lock. Save first; if that fails, hold the words in memory.
+      const t = currentEntryText();
+      if (state.draft && state.draft.dirty && t !== null) state.draft.text = t;
+      await flushBeforeLock();
+      if (state.draft && state.draft.dirty && t !== null) state.draft.text = t;
+      await loadSelectedNight();
+      render();
+      refreshBanners();
+      reportDirty();
+      showToast(state.draft && state.draft.dirty ? "Diary re-clasped · unsaved words are held in this window" : "Diary re-clasped");
+      return;
+    }
+    if (prevClasp && prevClasp !== "open" && st.clasp === "open") {
+      await loadSelectedNight();
+      render();
+      if (state.draft && state.draft.dirty) await flushSave();
+      refreshBanners();
+    }
+    if (wasOffline && state.draft && state.draft.dirty && st.clasp === "open") {
+      await flushSave();
+    }
+    if (wasOffline) refreshBanners();
+    if ((st.view_seq || 0) > state.lastViewSeq) {
+      state.lastViewSeq = st.view_seq;
+      if (state.draft && state.draft.dirty && !state.conflict) await flushSave();
+      const v = st.active_view || {};
+      if (v.mode === "shelf") {
+        state.viewMode = "shelf";
+        render();
+        scrollShelfToLive();
+      } else if (v.mode === "volume" && v.volume) {
+        await selectVolume(v.volume);
+      } else if (v.mode === "night" && v.target) {
+        await selectNight(v.target);
+      } else {
         await loadSelectedNight();
         render();
-        showToast("Diary re-clasped");
-        return;
       }
-      if ((st.view_seq || 0) > state.lastViewSeq) {
-        state.lastViewSeq = st.view_seq;
-        const v = st.active_view || {};
-        if (v.mode === "shelf") {
-          state.viewMode = "shelf";
-          render();
-          scrollShelfToLive();
-        } else if (v.mode === "volume" && v.volume) {
-          await selectVolume(v.volume);
-        } else if (v.mode === "night" && v.target) {
-          await selectNight(v.target);
-        } else {
-          await loadSelectedNight();
-          render();
-        }
-        if (st.last_toast && st.last_toast.seq === st.view_seq) {
-          const lt = st.last_toast;
-          const undoCb = lt.action === "prompt_undo"
-            ? async () => { await apiPost("/api/prompt/undo", { date: lt.date }); await loadSelectedNight(); render(); showToast("Restored previous Moon prompt"); }
-            : lt.action === "view_undo" && lt.prev
-              ? async () => {
-                  if (lt.prev.mode === "shelf") { state.viewMode = "shelf"; render(); }
-                  else if (lt.prev.target) { await selectNight(lt.prev.target); }
-                }
-              : null;
-          showToast(lt.message, "info", undoCb);
-        }
-      }
-    } catch (_) {}
+      if (st.last_toast && st.last_toast.seq === st.view_seq && !st.last_toast.toast_seq) toastFromStatus(st);
+    }
+    const tseq = st.toast_seq || 0;
+    if (tseq > (state.lastToastSeq || 0)) {
+      state.lastToastSeq = tseq;
+      if (st.last_toast && st.last_toast.toast_seq === tseq) toastFromStatus(st);
+    }
+    if (st.content_seq && st.content_seq !== state.lastContentSeq) {
+      state.lastContentSeq = st.content_seq;
+      if (st.clasp === "open") await refreshNightKeepingText();
+    }
   }, 2500);
+
+  // Flush unsaved words when the page is hidden, closed, or reloaded.
+  window.addEventListener("pagehide", flushOnLeave);
+  window.addEventListener("beforeunload", flushOnLeave);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") flushOnLeave();
+  });
+  window.addEventListener("message", (ev) => {
+    const d = ev.data;
+    if (!d || typeof d !== "object") return;
+    if (d.desk === "cc.srf" && d.t === "query-dirty") {
+      try {
+        ev.source.postMessage({ desk: "cc.srf", t: "dirty-state", query_id: d.query_id, dirty: hasUnsaved() }, "*");
+      } catch (_) {}
+    }
+  });
 
   loadAll(false);
 })();
