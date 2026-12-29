@@ -90,9 +90,33 @@
   }
 
   function hasUnsaved() {
+    // Text stays unsaved while the autosave timer waits, a save is in flight, or a save failed.
     if (state.draft && state.draft.dirty) return true;
     if (state.conflict) return true;
+    const el = document.getElementById("entry-textarea");
+    if (el && state.draft && state.nightData && state.draft.id === nightKey(state.nightData) &&
+        el.value !== state.draft.text) return true;
     return false;
+  }
+
+  function captureUnsavedEntry() {
+    const el = document.getElementById("entry-textarea");
+    if (el && state.draft && state.nightData && state.draft.id === nightKey(state.nightData) &&
+        el.value !== state.draft.text) {
+      state.draft.text = el.value;
+      state.draft.dirty = true;
+    }
+  }
+
+  async function saveBeforeNavigation() {
+    captureUnsavedEntry();
+    if (!hasUnsaved()) return true;
+    if (!state.conflict) await flushSave();
+    if (hasUnsaved()) {
+      showToast("These words are not saved yet, so this page stays open.");
+      return false;
+    }
+    return true;
   }
 
   function reportDirty() {
@@ -441,6 +465,7 @@
 
   // ---------- Data loading ----------
   async function loadAll(preserveScroll = false) {
+    if (state.status && !(await saveBeforeNavigation())) return;
     const [st, vols] = await Promise.all([api("/api/status"), api("/api/volumes")]);
     state.status = st;
     state.lastViewSeq = st.view_seq || 0;
@@ -752,11 +777,7 @@
   }
 
   async function selectNight(target) {
-    if (state.draft && state.draft.dirty && !state.conflict) await flushSave();
-    if (state.draft && state.draft.dirty) {
-      showToast("These words are not saved yet, so this page stays open.");
-      return;
-    }
+    if (!(await saveBeforeNavigation())) return;
     state.viewMode = "night";
     state.selectedTarget = target;
     state.promptEditing = false;
@@ -766,6 +787,7 @@
   }
 
   async function selectVolume(volId) {
+    if (!(await saveBeforeNavigation())) return;
     state.activeVolumeId = volId;
     state.viewMode = "night";
     state.addVolOpen = false;
@@ -788,6 +810,10 @@
 
   function toggleShelf() {
     closeMenus();
+    if (state.viewMode !== "shelf" && hasUnsaved()) {
+      saveBeforeNavigation().then((ok) => { if (ok && state.viewMode !== "shelf") toggleShelf(); });
+      return;
+    }
     state.viewMode = state.viewMode === "shelf" ? "night" : "shelf";
     state.snapOpen = false;
     if (state.viewMode === "shelf") {
@@ -1853,7 +1879,9 @@
       ? async () => { await apiPost("/api/prompt/undo", { date: lt.date }); await refreshNightKeepingText(); showToast("Restored previous Moon prompt"); }
       : lt.action === "view_undo" && lt.prev
         ? async () => {
-            if (lt.prev.mode === "shelf") { state.viewMode = "shelf"; render(); }
+            if (lt.prev.mode === "shelf") {
+              saveBeforeNavigation().then((ok) => { if (ok) { state.viewMode = "shelf"; render(); } });
+            }
             else if (lt.prev.target) { await selectNight(lt.prev.target); }
           }
         : null;
@@ -1936,7 +1964,7 @@
     if (wasOffline) refreshBanners();
     if ((st.view_seq || 0) > state.lastViewSeq) {
       state.lastViewSeq = st.view_seq;
-      if (state.draft && state.draft.dirty && !state.conflict) await flushSave();
+      if (!(await saveBeforeNavigation())) return;
       const v = st.active_view || {};
       if (v.mode === "shelf") {
         state.viewMode = "shelf";
@@ -1967,16 +1995,10 @@
   window.addEventListener("pagehide", flushOnLeave);
   window.addEventListener("beforeunload", (ev) => {
     if (!hasUnsaved()) return;
+    captureUnsavedEntry();
     flushOnLeave();
-    // Normal pending autosaves are flushed with keepalive. Warn when those words
-    // are held only in this window because saving failed or was refused.
-    const held = state.offline || state.conflict || state.lastSaveOk === false ||
-      (state.draft && state.draft.claspedRefusal) ||
-      (state.status && state.status.clasp !== "open");
-    if (held) {
-      ev.preventDefault();
-      ev.returnValue = "";
-    }
+    ev.preventDefault();
+    ev.returnValue = "";
   });
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") flushOnLeave();

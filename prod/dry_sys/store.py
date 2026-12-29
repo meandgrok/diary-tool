@@ -274,6 +274,7 @@ class DiaryStore:
                 return
             changes: List[Tuple[Path, str]] = []
             seen: Set[str] = set()
+            converted_owners: Dict[str, Path] = {}
             reserved: Set[str] = set()
             docs = [d for v in vols for d in self._volume_doc_dirs(v)]
 
@@ -283,6 +284,9 @@ class DiaryStore:
                     rd = _yaml_load(d / "rosedoc.yaml")
                     crate = str((rd or {}).get("crate") or "")
                     reserved.add((crate if CRATE_OK.match(crate) else _cabinet_crate(crate or str(d.resolve()))).upper())
+                    # An id already converted belongs to that night before an old-style night can take it.
+                    if CRATE_OK.match(crate):
+                        converted_owners.setdefault(crate.upper(), d)
                 except Exception:
                     pass
 
@@ -304,7 +308,8 @@ class DiaryStore:
                         if isinstance(rd, dict):
                             crate = str(rd.get("crate") or "")
                             target = crate if CRATE_OK.match(crate) else _cabinet_crate(crate or str(d.resolve()))
-                            if target.upper() in seen:
+                            owner = converted_owners.get(target.upper())
+                            if target.upper() in seen or (owner is not None and owner != d):
                                 if not os.access(rp, os.W_OK):
                                     continue
                                 target = "crate." + uuid.uuid4().hex[:16].upper()

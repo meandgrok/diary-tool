@@ -123,6 +123,7 @@ const listeners = {};
 let flushed = 0, applied = [];
 const ctx = {
   window: {addEventListener: (name, fn) => { (listeners[name] ||= []).push(fn); }},
+  document: {getElementById: () => null},
   state: {draft: null, conflict: null, offline: false, status: {clasp: 'open'}},
   flushOnLeave: () => { flushed++; },
   applySkin: mode => { applied.push(mode); ctx.state.skin = mode; },
