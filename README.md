@@ -1,3 +1,9 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/banner/rosediary-banner-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/banner/rosediary-banner-light.png">
+  <img alt="roseDIARY: A quiet place to write down the day." src="docs/banner/rosediary-banner-light.png" width="100%">
+</picture>
+
 # roseDIARY
 
 ![Drive it with Grok!](https://img.shields.io/badge/%E2%9C%A6-Drive%20it%20with%20Grok%21-6d28d9?style=for-the-badge&labelColor=b45309)
