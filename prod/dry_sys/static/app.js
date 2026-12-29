@@ -1830,7 +1830,17 @@
     const d = ev.data;
     if (!d || typeof d !== "object") return;
     if (d.desk === "cc.srf" && (d.t === "skin" || d.t === "mindset")) {
-      const id = String(d.id || d.skin || "").toLowerCase();
+      let id;
+      if (d.skin && typeof d.skin === "object") {
+        const scheme = String(d.skin.scheme || "").toLowerCase();
+        id = (scheme === "light" || scheme === "dark")
+          ? scheme
+          : String([d.skin.code, d.skin.name, d.skin.label].filter(Boolean).join(" ")).toLowerCase();
+        if (id.includes("cc.dxl")) id = "light";
+        else if (id.includes("cc.dex")) id = "dark";
+      } else {
+        id = String(d.id || d.skin || "").toLowerCase();
+      }
       if (id.includes("alabaster") || id.includes("light")) applySkin("light");
       else if (id.includes("obsidian") || id.includes("dark")) applySkin("dark");
     }
@@ -1955,7 +1965,19 @@
 
   // Flush unsaved words when the page is hidden, closed, or reloaded.
   window.addEventListener("pagehide", flushOnLeave);
-  window.addEventListener("beforeunload", flushOnLeave);
+  window.addEventListener("beforeunload", (ev) => {
+    if (!hasUnsaved()) return;
+    flushOnLeave();
+    // Normal pending autosaves are flushed with keepalive. Warn when those words
+    // are held only in this window because saving failed or was refused.
+    const held = state.offline || state.conflict || state.lastSaveOk === false ||
+      (state.draft && state.draft.claspedRefusal) ||
+      (state.status && state.status.clasp !== "open");
+    if (held) {
+      ev.preventDefault();
+      ev.returnValue = "";
+    }
+  });
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") flushOnLeave();
   });

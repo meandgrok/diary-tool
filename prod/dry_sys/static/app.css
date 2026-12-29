@@ -1419,3 +1419,16 @@ body.seated .rw-win-bar { display: none; }
   .dry-date-title { white-space: nowrap; }
   .dry-conflict-cols { grid-template-columns: 1fr; }
 }
+
+/* Second Proof pass: transcription button and Kraft date contrast */
+.dry-caption-bar > div { min-width: 0; overflow-wrap: anywhere; }
+#btn-transcribe { flex: 0 0 auto; white-space: nowrap; }
+.dry-vol-book[data-cover="kraft-bujo"] .dry-vol-book-era,
+.dry-vol-book[data-cover="kraft-bujo"] .dry-vol-book-era * {
+  color: #FFFFFF;
+  opacity: 1;
+  font-weight: 500;
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
+  padding-right: 0;
+}

@@ -11,7 +11,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 import yaml
 
@@ -225,31 +225,106 @@ class DiaryStore:
                         dest = self._trashed_photo_dest(night, item.name)
                         os.rename(str(item), str(dest))
 
+    def _backup_before_conversion(self, files: List[Path]) -> None:
+        """Keep original bytes of changed stamp files. Never overwrite an earlier backup."""
+        backup = self.root / ".diary-conversion-backup"
+        base = backup / "backup.rosedoc" / "clasped"
+        for part in (backup, backup / "backup.rosedoc", base):
+            if part.is_symlink():
+                raise DiaryError("Cannot back up the diary through a linked backup folder.")
+        first = not backup.exists()
+        staging = None
+        if first:
+            import tempfile
+            staging = Path(tempfile.mkdtemp(prefix=".diary-conversion-", dir=str(self.root)))
+            base = staging / "backup.rosedoc" / "clasped"
+        try:
+            for src in files:
+                rel = src.relative_to(self.root)
+                parts = [part[:-len(".rosedoc")] + ".night-backup" if part.endswith(".rosedoc") else part
+                         for part in rel.parts]
+                dest = base.joinpath(*parts)
+                # Check every directory before writing, including on later additions.
+                cur = base
+                for part in (None, *parts[:-1]):
+                    if part is not None:
+                        cur = cur / part
+                    if cur.is_symlink():
+                        raise DiaryError("Cannot back up the diary through a linked backup folder.")
+                if dest.exists():
+                    continue
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dest)
+                if dest.read_bytes() != src.read_bytes():
+                    raise DiaryError("The diary backup did not match the original file.")
+            if staging is not None:
+                staging.rename(backup)
+        except Exception:
+            if staging is not None:
+                shutil.rmtree(staging, ignore_errors=True)
+            raise
+
     def _migrate_cabinet_format(self) -> None:
         """Rewrite stamp files of existing nights into the cabinet formats sideCAB and datBOX read.
         Stamps only: clasped/ is never touched."""
-        try:
-            vols = [p for p in self.volumes_dir.iterdir() if p.is_dir()]
-        except OSError:
-            return
-        for v in vols:
-            for d in self._volume_doc_dirs(v):
+        with _ENTRY_LOCK:
+            try:
+                vols = sorted(p for p in self.volumes_dir.iterdir() if p.is_dir())
+            except OSError:
+                return
+            changes: List[Tuple[Path, str]] = []
+            seen: Set[str] = set()
+            reserved: Set[str] = set()
+            docs = [d for v in vols for d in self._volume_doc_dirs(v)]
+
+            # Reserve existing identifiers so a newly generated duplicate repair id cannot take one.
+            for d in docs:
                 try:
-                    mp = d / "meta.yaml"
+                    rd = _yaml_load(d / "rosedoc.yaml")
+                    crate = str((rd or {}).get("crate") or "")
+                    reserved.add((crate if CRATE_OK.match(crate) else _cabinet_crate(crate or str(d.resolve()))).upper())
+                except Exception:
+                    pass
+
+            for d in docs:
+                mp = d / "meta.yaml"
+                try:
                     if mp.is_file():
                         meta = _yaml_load(mp)
                         io = meta.get("io") if isinstance(meta, dict) else None
-                        if isinstance(io, dict) and isinstance(io.get("fields"), dict):
+                        if isinstance(io, dict) and isinstance(io.get("fields"), dict) and os.access(mp, os.W_OK):
                             io["fields"] = _fields_list(io["fields"])
-                            mp.write_text(_yaml_dump(meta), encoding="utf-8")
-                    rp = d / "rosedoc.yaml"
+                            changes.append((mp, _yaml_dump(meta)))
+                except Exception:
+                    pass
+                rp = d / "rosedoc.yaml"
+                try:
                     if rp.is_file():
                         rd = _yaml_load(rp)
-                        crate = str((rd or {}).get("crate") or "")
-                        if isinstance(rd, dict) and not CRATE_OK.match(crate):
-                            rd["crate"] = _cabinet_crate(crate or str(d.resolve()))
-                            rp.write_text(_yaml_dump(rd), encoding="utf-8")
+                        if isinstance(rd, dict):
+                            crate = str(rd.get("crate") or "")
+                            target = crate if CRATE_OK.match(crate) else _cabinet_crate(crate or str(d.resolve()))
+                            if target.upper() in seen:
+                                if not os.access(rp, os.W_OK):
+                                    continue
+                                target = "crate." + uuid.uuid4().hex[:16].upper()
+                                while target.upper() in reserved or target.upper() in seen:
+                                    target = "crate." + uuid.uuid4().hex[:16].upper()
+                            seen.add(target.upper())
+                            if target != crate and os.access(rp, os.W_OK):
+                                rd["crate"] = target
+                                changes.append((rp, _yaml_dump(rd)))
                 except Exception:
+                    continue
+
+            if not changes:
+                return
+            # Fail closed: if the backup cannot be saved, leave the store unconverted.
+            self._backup_before_conversion([path for path, _ in changes])
+            for path, content in changes:
+                try:
+                    path.write_text(content, encoding="utf-8")
+                except OSError:
                     continue
 
     def _default_state(self) -> Dict[str, Any]:
