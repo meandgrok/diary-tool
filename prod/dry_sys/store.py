@@ -174,6 +174,7 @@ class DiaryStore:
             self._seed_empty_live_volume()
         if not self.state_file.is_file():
             self._save_state(self._default_state())
+        self._migrate_trashed_photos()
         self._migrate_cabinet_format()
 
     def _seed_empty_live_volume(self) -> None:
@@ -195,6 +196,34 @@ class DiaryStore:
             "roman": "I",
         }
         (vdir / "volume.yaml").write_text(_yaml_dump(meta), encoding="utf-8")
+
+    def _trashed_photo_dest(self, ndir: Path, filename: str) -> Path:
+        """Return an unused destination for a removed photo, inside clasped/photos."""
+        folder = ndir / "clasped" / "photos"
+        for part in (self.trash_dir, ndir.parent, ndir, ndir / "clasped", folder):
+            if part.is_symlink():
+                raise DiaryError("Removed photos cannot be stored through a linked trash folder.")
+        folder.mkdir(parents=True, exist_ok=True)
+        dest = folder / filename
+        n = 1
+        while dest.exists() or dest.is_symlink():
+            original = Path(filename)
+            dest = folder / f"{original.stem}-{n}{original.suffix}"
+            n += 1
+        return dest
+
+    def _migrate_trashed_photos(self) -> None:
+        """Move photos that earlier versions left loose in _trash/<stamp>/<night>.rosedoc/."""
+        with _ENTRY_LOCK:
+            if not self.trash_dir.is_dir() or self.trash_dir.is_symlink():
+                return
+            for night in sorted(self.trash_dir.glob("*/*.rosedoc")):
+                if night.is_symlink() or night.parent.is_symlink() or not night.is_dir():
+                    continue
+                for item in sorted(night.iterdir()):
+                    if item.is_symlink() or item.is_file():
+                        dest = self._trashed_photo_dest(night, item.name)
+                        os.rename(str(item), str(dest))
 
     def _migrate_cabinet_format(self) -> None:
         """Rewrite stamp files of existing nights into the cabinet formats sideCAB and datBOX read.
@@ -1163,9 +1192,9 @@ class DiaryStore:
         src = ndir / "clasped" / "photos" / found["filename"]
         if src.is_file():
             stamp = _now_local().strftime("%Y%m%d-%H%M%S")
-            dest = self.trash_dir / stamp / ndir.name / found["filename"]
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(src), str(dest))
+            with _ENTRY_LOCK:
+                dest = self._trashed_photo_dest(self.trash_dir / stamp / ndir.name, found["filename"])
+                os.rename(str(src), str(dest))
         payload["photos"] = kept
         self._save_payload(ndir, payload)
         stamps = self._sync_stamps(ndir, payload)
