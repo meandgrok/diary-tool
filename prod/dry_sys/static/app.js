@@ -261,7 +261,7 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ target: d.target || d.id, mode: "set", text: d.text, base_rev: d.baseRev }),
         keepalive: true,
-      });
+      }).catch(() => {});
     } catch (_) {}
   }
 
