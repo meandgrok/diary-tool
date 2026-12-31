@@ -176,14 +176,23 @@
     const nd = state.nightData;
     if (!nd) return;
     const same = state.draft && state.draft.id === nightKey(nd);
-    state.draft = { id: nightKey(nd), target: nd.id || state.selectedTarget, text, baseRev: same ? state.draft.baseRev : (nd.entry_rev || 0), dirty: true, claspedRefusal: false };
+    state.draft = { id: nightKey(nd), target: nd.id || state.selectedTarget, text, baseRev: same ? state.draft.baseRev : (nd.entry_rev || 0), dirty: true, claspedRefusal: false,
+      unconfirmed: same ? (state.draft.unconfirmed || []) : [] };
     if (!state.firstDirtyAt) state.firstDirtyAt = Date.now();
     setSaveStatus(state.offline ? "Not saved · retrying" : "Saving...", state.offline ? "warn" : "");
     reportDirty();
     clearTimeout(state.saveTimer);
     const waited = Date.now() - state.firstDirtyAt;
-    const delay = Math.max(0, Math.min(SAVE_DEBOUNCE_MS, SAVE_MAX_WAIT_MS - waited));
-    state.saveTimer = setTimeout(() => { flushSave(); }, delay);
+    // While a save is in flight, let its completion schedule the next autosave
+    // instead of treating every further keystroke as an overdue max-wait save.
+    const delay = state.saving ? SAVE_DEBOUNCE_MS : Math.max(0, Math.min(SAVE_DEBOUNCE_MS, SAVE_MAX_WAIT_MS - waited));
+    state.saveTimer = setTimeout(autosaveTimer, delay);
+  }
+
+  function autosaveTimer() {
+    state.saveTimer = null;
+    if (state.saving) return; // completion of the in-flight save schedules another autosave
+    flushSave();
   }
 
   async function flushSave(opts) {
@@ -205,6 +214,8 @@
       const now = nightKey(state.nightData) === d.id ? currentEntryText() : null;
       return now === null ? cur.text : now;
     };
+    const writeId = Date.now().toString(36) + "-" + Math.random().toString(36).slice(2) + "-" + Math.random().toString(36).slice(2);
+    const unconfirmed = (d.unconfirmed || []).slice(-20);
     let run;
     run = (async () => {
       try {
@@ -213,11 +224,14 @@
           mode: "set",
           text: sentText,
           base_rev: d.baseRev,
+          write_id: writeId,
+          unconfirmed_writes: unconfirmed,
         }, null, opts.keepalive);
         state.offline = false;
         // Typing during a save replaces the draft object. Carry the revision returned
         // for this window's own save over to whichever draft holds the newest words.
         const cur = latestDraft();
+        cur.unconfirmed = [];
         const rev = typeof res.entry_rev === "number" ? res.entry_rev : d.baseRev;
         cur.claspedRefusal = false;
         cur.baseRev = rev;
@@ -233,6 +247,9 @@
         } else {
           cur.text = now;
           cur.dirty = true;
+          state.firstDirtyAt = Date.now();
+          clearTimeout(state.saveTimer);
+          state.saveTimer = setTimeout(autosaveTimer, SAVE_DEBOUNCE_MS);
         }
         state.lastSaveOk = true;
       } catch (err) {
@@ -248,6 +265,7 @@
         } else if (err && err.status && err.status < 500) {
           setSaveStatus("Not saved · " + (err.message || "refused"), "warn");
         } else {
+          cur.unconfirmed = unconfirmed.concat([writeId]).slice(-20);
           state.offline = true;
           setSaveStatus("Not saved · retrying", "warn");
           scheduleRetry();
@@ -260,17 +278,10 @@
     })();
     state.saving = run;
     await run;
-    // Any caller waiting on this save continues the queue itself. The owner also
-    // saves words that were typed while this request was in flight.
-    if (!state.saving && state.draft && state.draft.dirty && !state.conflict && !state.offline &&
-        state.lastSaveOk && state.draft.id === d.id) {
-      const pendingTimer = state.saveTimer;
-      if (!pendingTimer || state.saveAgain) {
-        state.saveAgain = false;
-        return flushSave(opts);
-      }
+    if (state.saveAgain && !state.saving) {
+      state.saveAgain = false;
+      if (state.draft && state.draft.dirty && !state.conflict && !state.offline) return flushSave(opts);
     }
-    state.saveAgain = false;
     return state.lastSaveOk;
   }
 
@@ -850,6 +861,7 @@
   // ---------- Rendering ----------
   let renderedEntryNight = null;
   let preservedEntryForRender = null;
+  let restoringEntryFocus = false;
 
   // Reuse the writing area when the same open night is redrawn, preserving focus,
   // selection, scroll position and the browser's undo history.
@@ -880,7 +892,11 @@
     renderedEntryNight = state.status && state.status.clasp === "open" ? nightKey(state.nightData) : null;
     const current = document.getElementById("entry-textarea");
     if (kept && current === previous) {
-      if (kept.focused) current.focus({ preventScroll: true });
+      if (kept.focused) {
+        restoringEntryFocus = true;
+        try { current.focus({ preventScroll: true }); }
+        finally { restoringEntryFocus = false; }
+      }
       try { current.setSelectionRange(kept.start, kept.end, kept.direction); } catch (_) {}
       current.scrollTop = kept.top;
       current.scrollLeft = kept.left;
@@ -1664,6 +1680,7 @@
     if (entryEl && !entryEl.__dryEntryWired) {
       entryEl.__dryEntryWired = true;
       entryEl.addEventListener("focus", () => {
+        if (restoringEntryFocus) return;
         apiPost("/api/editing", { editing: true, night_id: state.nightData.id }).catch(() => {});
       });
       entryEl.addEventListener("blur", () => {

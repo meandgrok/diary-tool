@@ -375,3 +375,37 @@ def test_narrow_popout_has_themed_scrollbars_and_no_sideways_overflow(diary, ski
     assert result["bodyOverflow"] <= 0, result
     assert result["canvasOverflow"] <= 0, result
     assert result["coverRight"] <= result["viewport"], result
+
+
+@pytest.mark.parametrize("external", [False, True])
+def test_retry_after_save_reached_disk_but_response_failed(diary, external):
+    page = diary.open()
+    page.evaluate("""() => {
+      const original = window.fetch;
+      let failed = false;
+      window.fetch = async (input, opts) => {
+        const res = await original(input, opts);
+        if (!failed && String(input).endsWith('/api/entry/write')) {
+          failed = true;
+          window.__failedAfterSave = true;
+          return new Response(JSON.stringify({ok:false,error:'Temporary failure'}), {
+            status:500, headers:{'Content-Type':'application/json'}
+          });
+        }
+        return res;
+      };
+    }""")
+    page.keyboard.type("Saved before the error")
+    wait_until(page, lambda: page.evaluate("!!window.__failedAfterSave"))
+    if external:
+        diary.store.write_entry("today", "set", "Another window wrote this", from_ui=True,
+                                base_rev=diary.disk()["entry_rev"])
+    page.keyboard.type(" and continued")
+    if external:
+        page.locator(".dry-conflict").wait_for(timeout=8000)
+        assert diary.disk()["entry"] == "Another window wrote this"
+        assert "Saved before the error and continued" in page.locator(".dry-conflict").inner_text()
+    else:
+        wait_until(page, lambda: diary.disk()["entry"] == "Saved before the error and continued"
+                   or page.locator(".dry-conflict").count(), timeout=8000)
+        settled(diary, page, "Saved before the error and continued")

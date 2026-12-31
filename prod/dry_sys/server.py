@@ -254,7 +254,11 @@ class DiaryHandler(BaseHTTPRequestHandler):
 
             if path == "/api/entry/write":
                 base_rev = body.get("base_rev")
+                write_id = body.get("write_id")
+                previous = body.get("unconfirmed_writes")
                 res = self.store.write_entry(
+                    write_id=write_id if isinstance(write_id, str) and 0 < len(write_id) <= 100 else None,
+                    unconfirmed_writes=[x for x in previous[-20:] if isinstance(x, str)] if isinstance(previous, list) else None,
                     target=body.get("target") or "today",
                     mode=body.get("mode") or "set",
                     text=body.get("text") or "",

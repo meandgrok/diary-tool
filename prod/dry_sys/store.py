@@ -17,6 +17,19 @@ import yaml
 
 from .moon import moon_for_date
 
+def _atomic_json(path: Path, data: Any) -> None:
+    # Concurrent requests must never share a temporary file.
+    tmp = path.with_name(path.name + "." + uuid.uuid4().hex + ".tmp")
+    try:
+        tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        tmp.replace(path)
+    finally:
+        try:
+            tmp.unlink()
+        except FileNotFoundError:
+            pass
+
+
 AUTO_LOCK_SECONDS = 600  # 10 minutes idle auto-lock
 
 CLASP_LOCKED_MSG = "The diary is clasped. Only the owner opens the clasp in roseDIARY."
@@ -364,9 +377,7 @@ class DiaryStore:
 
     def _save_state(self, st: Dict[str, Any]) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
-        tmp = self.state_file.with_suffix(".tmp")
-        tmp.write_text(json.dumps(st, indent=2), encoding="utf-8")
-        tmp.replace(self.state_file)
+        _atomic_json(self.state_file, st)
 
     def reset_clasp_on_boot(self) -> None:
         """Called when the ROM server starts: diary always opens clasped."""
@@ -658,9 +669,7 @@ class DiaryStore:
         (ndir / "clasped").mkdir(parents=True, exist_ok=True)
         payload["updated_at"] = _now_local().isoformat()
         pp = ndir / "clasped" / "payload.dry"
-        tmp = pp.with_suffix(".tmp")
-        tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-        tmp.replace(pp)
+        _atomic_json(pp, payload)
 
     def _sync_stamps(self, ndir: Path, payload: Dict[str, Any]) -> Dict[str, Any]:
         """Update only exposed stamps in meta.yaml and cu-tags.yaml. Never leak body/prompt text."""
@@ -1096,9 +1105,12 @@ class DiaryStore:
         from_ui: bool = False,
         base_rev: Optional[int] = None,
         resolution: str = "",
+        write_id: Optional[str] = None,
+        unconfirmed_writes: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         with _ENTRY_LOCK:
-            return self._write_entry_locked(target, mode, text, after, by, owner_asked, from_ui, base_rev, resolution)
+            return self._write_entry_locked(target, mode, text, after, by, owner_asked, from_ui, base_rev, resolution,
+                                            write_id, unconfirmed_writes)
 
     def _write_entry_locked(
         self,
@@ -1111,6 +1123,8 @@ class DiaryStore:
         from_ui: bool,
         base_rev: Optional[int],
         resolution: str,
+        write_id: Optional[str] = None,
+        unconfirmed_writes: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         self.require_open()
         st = self._load_state()
@@ -1123,7 +1137,13 @@ class DiaryStore:
         cur = payload.get("entry") or ""
         cur_rev = int(payload.get("entry_rev") or 0)
 
-        if base_rev is not None and int(base_rev) != cur_rev and text != cur:
+        # The previous save from this same window may have reached disk even though
+        # its response was lost. Only continue if it is still the latest write.
+        own_unconfirmed = bool(
+            unconfirmed_writes and payload.get("last_write_id")
+            and payload.get("last_write_id") in unconfirmed_writes
+        )
+        if base_rev is not None and int(base_rev) != cur_rev and text != cur and not own_unconfirmed:
             # Stale save from another window: never overwrite disk. Keep the rejected
             # text in entry_history so both versions stay recoverable.
             hist = payload.setdefault("entry_history", [])
@@ -1176,6 +1196,10 @@ class DiaryStore:
                     "kind": resolution or "edit",
                 })
             payload["entry_rev"] = cur_rev + 1
+            if write_id:
+                payload["last_write_id"] = write_id
+            else:
+                payload.pop("last_write_id", None)
         self._save_payload(ndir, payload)
         stamps = self._sync_stamps(ndir, payload)
         self.touch_activity()
