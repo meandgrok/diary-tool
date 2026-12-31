@@ -14,7 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 SERVER = ROOT / "prod" / "dry_sys" / "server.py"
-PORT = os.environ.get("DRY_PORT", "43188")
+PORT = os.environ.get("DRY_PORT", "43196")
 URL = f"http://127.0.0.1:{PORT}/"
 HEALTH = f"http://127.0.0.1:{PORT}/api/health"
 STOP = threading.Event()

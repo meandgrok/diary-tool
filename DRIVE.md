@@ -4,8 +4,8 @@
 
 - **ROM:** roseDIARY
 - **SKU:** `cc.dry`
-- **ROM version:** `0.1.0`
-- **Manual version:** `1.0` (matches `dry.py` v0.1.0)
+- **ROM version:** `0.1.1`
+- **Manual version:** `1.0` (matches `dry.py` v0.1.1)
 - **What you can accomplish:** write tonight's daily Moon prompt shaped by the owner's day, open tonight's page or the volumes shelf in her window, answer questions about dates, moon phases, volumes, and stamps while the diary stays clasped, and—only while the owner has opened the clasp herself—append dictated notes, file paper-page photos, or draft transcriptions of photographed pages.
 
 **Privacy first.** roseDIARY opens clasped. While clasped, cabinet tools (`sideCAB`, `datBOX`, `fileCAB` search) and bots see **only the stamps**. Entry text, prompt text, paper photos, and transcriptions stay hidden inside `clasped/`. `sideCAB` stays stamps-only even while the clasp is open. **There is no command to open the clasp.** Only the owner opens it, inside the roseDIARY window.
@@ -17,6 +17,7 @@
 Ask the host (or check the installed ROM directory) for roseDIARY's folder and active store path. Never hardcode machine-specific paths.
 
 - `dry.py` lives at the root of the installed roseDIARY folder.
+- The default window address is `http://127.0.0.1:43196/`, as declared in `rom.manifest`. The server accepts `--port` or `DRY_PORT` overrides; the standalone launcher uses `DRY_PORT`.
 - Pass `--store PATH` or set `DRY_STORE` to point at the active store folder (defaults to `<rom_root>/store`).
 - Read and write commands work directly on the store even when the server is stopped; `view` commands notify the running roseDIARY window.
 - Windows: `python dry.py ...` · macOS / Linux: `python3 dry.py ...`
@@ -198,7 +199,7 @@ not done> none
 
 Test only with a temporary `DRY_STORE` holding scratch nights. Never test on the owner's diary.
 
-Known limitations in v0.1.0:
+Known limitations in v0.1.1:
 - Clasp privacy keeps cabinet tools, search, and bots out by storing private content in `clasped/`, but it is **not encryption at rest** (deferred by owner decision for v1).
 - Auto-lock re-clasps after 10 minutes idle with no passphrase.
 - No shared `--dry-run` or `--rev` argument yet (planned in the HIG).

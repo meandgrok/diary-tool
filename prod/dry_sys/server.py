@@ -142,7 +142,7 @@ class DiaryHandler(BaseHTTPRequestHandler):
 
         try:
             if path == "/api/health":
-                self._send_json({"ok": True, "rom": "cc.dry", "title": "roseDIARY", "version": "0.1.0"})
+                self._send_json({"ok": True, "rom": "cc.dry", "title": "roseDIARY", "version": "0.1.1"})
                 return
 
             if path == "/api/status":
@@ -387,7 +387,7 @@ def serve(port: int, store_path: str | None = None, host: str = "127.0.0.1") -> 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="roseDIARY (cc.dry) server")
-    ap.add_argument("--port", type=int, default=int(os.environ.get("DRY_PORT", "43188")))
+    ap.add_argument("--port", type=int, default=int(os.environ.get("DRY_PORT", "43196")))
     ap.add_argument("--host", default=os.environ.get("DRY_HOST", "127.0.0.1"))
     ap.add_argument("--store", default=os.environ.get("DRY_STORE") or None)
     args = ap.parse_args()

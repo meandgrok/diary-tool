@@ -38,4 +38,4 @@ roseDIARY ships a full Drive it with Grok CLI (`dry.py`) and manual. Read [DRIVE
 python3 run-standalone.py
 ```
 
-Or set `DRY_PORT` / `DRY_STORE` to customize the port (default `43188`) and store folder.
+Or set `DRY_PORT` / `DRY_STORE` to customize the port (default `43196`) and store folder.

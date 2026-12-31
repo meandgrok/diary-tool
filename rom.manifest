@@ -8,7 +8,7 @@
   "min_width": 960,
   "min_height": 640,
   "debug": false,
-  "port": 43188,
+  "port": 43196,
   "spawn": [
     "python",
     "prod\\dry_sys\\server.py"
@@ -18,7 +18,7 @@
   "producer": "CC",
   "producer_chip": "cc",
   "category": "Rose Suite",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "drive": {
     "standard": "1",
     "manual": "DRIVE.md",
