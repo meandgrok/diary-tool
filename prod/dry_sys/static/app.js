@@ -190,7 +190,7 @@
     opts = opts || {};
     clearTimeout(state.saveTimer);
     state.saveTimer = null;
-    if (state.saving) {
+    while (state.saving) {
       state.saveAgain = true;
       try { await state.saving; } catch (_) {}
     }
@@ -199,38 +199,51 @@
     const d = state.draft;
     const text = currentEntryText();
     if (text !== null && d.id === nightKey(state.nightData)) d.text = text;
-    const run = (async () => {
+    const sentText = d.text;
+    const latestDraft = () => state.draft && state.draft.id === d.id ? state.draft : d;
+    const latestText = (cur) => {
+      const now = nightKey(state.nightData) === d.id ? currentEntryText() : null;
+      return now === null ? cur.text : now;
+    };
+    let run;
+    run = (async () => {
       try {
         const res = await apiPost("/api/entry/write", {
           target: d.target || d.id,
           mode: "set",
-          text: d.text,
+          text: sentText,
           base_rev: d.baseRev,
         }, null, opts.keepalive);
         state.offline = false;
-        d.claspedRefusal = false;
-        d.baseRev = typeof res.entry_rev === "number" ? res.entry_rev : d.baseRev;
+        // Typing during a save replaces the draft object. Carry the revision returned
+        // for this window's own save over to whichever draft holds the newest words.
+        const cur = latestDraft();
+        const rev = typeof res.entry_rev === "number" ? res.entry_rev : d.baseRev;
+        cur.claspedRefusal = false;
+        cur.baseRev = rev;
         if (state.nightData && nightKey(state.nightData) === d.id) {
-          state.nightData.entry = d.text;
-          state.nightData.entry_rev = d.baseRev;
+          state.nightData.entry = sentText;
+          state.nightData.entry_rev = rev;
         }
-        const now = currentEntryText();
-        if (now === null || now === d.text) {
-          d.dirty = false;
+        const now = cur === d ? currentEntryText() : latestText(cur);
+        if (now === null || now === sentText) {
+          cur.dirty = false;
           state.firstDirtyAt = 0;
           setSaveStatus("Saved · private roseDOC");
         } else {
-          d.text = now;
+          cur.text = now;
+          cur.dirty = true;
         }
         state.lastSaveOk = true;
       } catch (err) {
         state.lastSaveOk = false;
+        const cur = latestDraft();
         if (err && err.status === 409 && err.data && err.data.conflict) {
-          state.conflict = { id: d.id, target: d.target, mine: d.text, theirs: err.data.entry || "", rev: err.data.entry_rev || 0 };
+          state.conflict = { id: d.id, target: d.target, mine: latestText(cur), theirs: err.data.entry || "", rev: err.data.entry_rev || 0 };
           setSaveStatus("Not saved · changed in another window", "warn");
           render();
         } else if (err && err.status === 423) {
-          d.claspedRefusal = true;
+          cur.claspedRefusal = true;
           setSaveStatus("Not saved · clasp closed", "warn");
         } else if (err && err.status && err.status < 500) {
           setSaveStatus("Not saved · " + (err.message || "refused"), "warn");
@@ -239,17 +252,25 @@
           setSaveStatus("Not saved · retrying", "warn");
           scheduleRetry();
         }
+      } finally {
+        if (state.saving === run) state.saving = null;
       }
       reportDirty();
       refreshBanners();
     })();
     state.saving = run;
     await run;
-    state.saving = null;
-    if (state.saveAgain) {
-      state.saveAgain = false;
-      if (state.draft && state.draft.dirty && !state.conflict && !state.offline) return flushSave(opts);
+    // Any caller waiting on this save continues the queue itself. The owner also
+    // saves words that were typed while this request was in flight.
+    if (!state.saving && state.draft && state.draft.dirty && !state.conflict && !state.offline &&
+        state.lastSaveOk && state.draft.id === d.id) {
+      const pendingTimer = state.saveTimer;
+      if (!pendingTimer || state.saveAgain) {
+        state.saveAgain = false;
+        return flushSave(opts);
+      }
     }
+    state.saveAgain = false;
     return state.lastSaveOk;
   }
 
@@ -469,6 +490,7 @@
     const [st, vols] = await Promise.all([api("/api/status"), api("/api/volumes")]);
     state.status = st;
     state.lastViewSeq = st.view_seq || 0;
+    if (state.lastContentSeq === null && st.content_seq) state.lastContentSeq = st.content_seq;
     state.volumes = vols.volumes || [];
     if (!state.activeVolumeId) {
       const live = state.volumes.find((v) => v.live) || state.volumes[state.volumes.length - 1];
@@ -826,7 +848,58 @@
   }
 
   // ---------- Rendering ----------
+  let renderedEntryNight = null;
+  let preservedEntryForRender = null;
+
+  // Reuse the writing area when the same open night is redrawn, preserving focus,
+  // selection, scroll position and the browser's undo history.
   function render() {
+    const app = document.getElementById("app");
+    if (!app || !state.status) return;
+    const previous = document.getElementById("entry-textarea");
+    const open = state.status.clasp === "open";
+    const preserve = Boolean(previous && open && renderedEntryNight === nightKey(state.nightData));
+    const selectors = [".dry-night-list", ".dry-canvas"];
+    let kept = null;
+    if (preserve) {
+      kept = {
+        focused: document.activeElement === previous,
+        start: previous.selectionStart,
+        end: previous.selectionEnd,
+        direction: previous.selectionDirection,
+        top: previous.scrollTop,
+        left: previous.scrollLeft,
+        parents: selectors.map((selector) => {
+          const el = document.querySelector(selector);
+          return el ? { selector, top: el.scrollTop, left: el.scrollLeft } : null;
+        }).filter(Boolean),
+      };
+    }
+    preservedEntryForRender = preserve ? previous : null;
+    try { renderContents(); } finally { preservedEntryForRender = null; }
+    renderedEntryNight = state.status && state.status.clasp === "open" ? nightKey(state.nightData) : null;
+    const current = document.getElementById("entry-textarea");
+    if (kept && current === previous) {
+      if (kept.focused) current.focus({ preventScroll: true });
+      try { current.setSelectionRange(kept.start, kept.end, kept.direction); } catch (_) {}
+      current.scrollTop = kept.top;
+      current.scrollLeft = kept.left;
+      for (const parent of kept.parents) {
+        const el = document.querySelector(parent.selector);
+        if (el) { el.scrollTop = parent.top; el.scrollLeft = parent.left; }
+      }
+    }
+  }
+
+  function restoreEntryElement(previous) {
+    if (!previous || !state.status || state.status.clasp !== "open") return;
+    const next = document.getElementById("entry-textarea");
+    if (!next) return;
+    if (previous.value !== next.value) previous.value = next.value;
+    next.replaceWith(previous);
+  }
+
+  function renderContents() {
     const app = document.getElementById("app");
     if (!app || !state.status) return;
     const clasped = state.status.clasp !== "open";
@@ -840,6 +913,7 @@
 
     if (IS_POP) {
       app.innerHTML = renderPopSheet(clasped, vol, nd);
+      restoreEntryElement(preservedEntryForRender);
       wireEvents();
       return;
     }
@@ -952,6 +1026,7 @@
         </main>
       </div>
     `;
+    restoreEntryElement(preservedEntryForRender);
     wireEvents();
     refreshBanners();
     reportDirty();
@@ -1586,7 +1661,8 @@
 
     // Entry autosave + EDITING flag
     const entryEl = byId("entry-textarea");
-    if (entryEl) {
+    if (entryEl && !entryEl.__dryEntryWired) {
+      entryEl.__dryEntryWired = true;
       entryEl.addEventListener("focus", () => {
         apiPost("/api/editing", { editing: true, night_id: state.nightData.id }).catch(() => {});
       });
@@ -1891,30 +1967,30 @@
   // Reload the open night from disk without losing words typed in this window or the cursor.
   async function refreshNightKeepingText() {
     if (!state.status || state.status.clasp !== "open" || state.viewMode !== "night") return;
-    const el = document.getElementById("entry-textarea");
-    const keep = el ? { value: el.value, start: el.selectionStart, end: el.selectionEnd, focused: document.activeElement === el } : null;
     if (state.promptEditing) return; // don't disturb an open prompt edit
+    const target = state.selectedTarget || "today";
+    const before = nightKey(state.nightData);
     try {
-      const res = await api(`/api/night?target=${encodeURIComponent(state.selectedTarget || "today")}`);
+      const res = await api("/api/night?target=" + encodeURIComponent(target));
       if (res.clasped) return;
+      if (!state.status || state.status.clasp !== "open" || state.viewMode !== "night" ||
+          state.promptEditing || (state.selectedTarget || "today") !== target ||
+          nightKey(state.nightData) !== before) return;
       const nd = res.night;
       const key = nightKey(nd);
+      captureUnsavedEntry();
       const dirtyHere = Boolean(state.draft && state.draft.dirty && state.draft.id === key);
+      // A refresh can return a snapshot taken before this window's latest save.
+      const draftRev = state.draft && state.draft.id === key ? Number(state.draft.baseRev || 0) : 0;
+      if (state.nightData && before === key && Number(nd.entry_rev || 0) < draftRev) {
+        nd.entry = state.nightData.entry;
+        nd.entry_rev = draftRev;
+      }
       state.nightData = nd;
       if (!dirtyHere && !(state.conflict && state.conflict.id === key)) {
         state.draft = { id: key, target: nd.id || state.selectedTarget, text: nd.entry || "", baseRev: nd.entry_rev || 0, dirty: false, claspedRefusal: false };
       }
       render();
-      const el2 = document.getElementById("entry-textarea");
-      if (el2 && keep && (dirtyHere || (state.conflict && state.conflict.id === key))) {
-        el2.value = keep.value;
-        const wcEl = document.getElementById("word-count");
-        if (wcEl) wcEl.textContent = String(wordCount(el2.value));
-      }
-      if (el2 && keep && keep.focused) {
-        el2.focus();
-        try { el2.setSelectionRange(keep.start, keep.end); } catch (_) {}
-      }
       const ss = document.getElementById("save-status");
       if (ss && dirtyHere) ss.textContent = state.saveStatus;
     } catch (_) {}

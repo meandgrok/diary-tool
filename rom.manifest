@@ -18,7 +18,7 @@
   "producer": "CC",
   "producer_chip": "cc",
   "category": "Rose Suite",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "drive": {
     "standard": "1",
     "manual": "DRIVE.md",

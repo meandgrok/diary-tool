@@ -142,7 +142,7 @@ class DiaryHandler(BaseHTTPRequestHandler):
 
         try:
             if path == "/api/health":
-                self._send_json({"ok": True, "rom": "cc.dry", "title": "roseDIARY", "version": "0.1.1"})
+                self._send_json({"ok": True, "rom": "cc.dry", "title": "roseDIARY", "version": "0.1.2"})
                 return
 
             if path == "/api/status":

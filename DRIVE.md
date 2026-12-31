@@ -4,8 +4,8 @@
 
 - **ROM:** roseDIARY
 - **SKU:** `cc.dry`
-- **ROM version:** `0.1.1`
-- **Manual version:** `1.0` (matches `dry.py` v0.1.1)
+- **ROM version:** `0.1.2`
+- **Manual version:** `1.0` (matches `dry.py` v0.1.2)
 - **What you can accomplish:** write tonight's daily Moon prompt shaped by the owner's day, open tonight's page or the volumes shelf in her window, answer questions about dates, moon phases, volumes, and stamps while the diary stays clasped, and—only while the owner has opened the clasp herself—append dictated notes, file paper-page photos, or draft transcriptions of photographed pages.
 
 **Privacy first.** roseDIARY opens clasped. While clasped, cabinet tools (`sideCAB`, `datBOX`, `fileCAB` search) and bots see **only the stamps**. Entry text, prompt text, paper photos, and transcriptions stay hidden inside `clasped/`. `sideCAB` stays stamps-only even while the clasp is open. **There is no command to open the clasp.** Only the owner opens it, inside the roseDIARY window.
@@ -199,7 +199,7 @@ not done> none
 
 Test only with a temporary `DRY_STORE` holding scratch nights. Never test on the owner's diary.
 
-Known limitations in v0.1.1:
+Known limitations in v0.1.2:
 - Clasp privacy keeps cabinet tools, search, and bots out by storing private content in `clasped/`, but it is **not encryption at rest** (deferred by owner decision for v1).
 - Auto-lock re-clasps after 10 minutes idle with no passphrase.
 - No shared `--dry-run` or `--rev` argument yet (planned in the HIG).

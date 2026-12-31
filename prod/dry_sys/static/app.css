@@ -1432,3 +1432,109 @@ body.seated .rw-win-bar { display: none; }
   letter-spacing: 0.06em;
   padding-right: 0;
 }
+
+/* Themed scrollbars in every panel, editor, and popped window */
+:where(:root), [data-theme="dark"], [data-theme="light"] {
+  --dex-scroll-size: 8px;
+  --dex-scroll-track: var(--dex-role-field);
+  --dex-scroll-thumb: color-mix(in srgb, var(--dry-brass) 58%, var(--dex-role-panel));
+  --dex-scroll-thumb-hover: var(--dry-brass);
+}
+html, body, * {
+  scrollbar-width: thin;
+  scrollbar-color: var(--dex-scroll-thumb) var(--dex-scroll-track);
+}
+::-webkit-scrollbar,
+*::-webkit-scrollbar {
+  width: var(--dex-scroll-size);
+  height: var(--dex-scroll-size);
+}
+::-webkit-scrollbar-track,
+*::-webkit-scrollbar-track {
+  background: var(--dex-scroll-track);
+}
+::-webkit-scrollbar-thumb,
+*::-webkit-scrollbar-thumb {
+  background: var(--dex-scroll-thumb);
+  border: 1px solid var(--dex-scroll-track);
+  border-radius: var(--dex-scroll-size);
+}
+::-webkit-scrollbar-thumb:hover,
+*::-webkit-scrollbar-thumb:hover,
+::-webkit-scrollbar-thumb:active,
+*::-webkit-scrollbar-thumb:active {
+  background: var(--dex-scroll-thumb-hover);
+}
+::-webkit-scrollbar-corner,
+*::-webkit-scrollbar-corner {
+  background: var(--dex-scroll-track);
+}
+::-webkit-scrollbar-button,
+*::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+/* Narrow windows: fit the diary to the available width and scroll only vertically. */
+@media (max-width: 959px) {
+  html, body {
+    overflow-x: hidden;
+    scrollbar-color: var(--dex-scroll-thumb) var(--dex-scroll-track);
+  }
+  .rw-shell {
+    width: 100%;
+    max-width: 100%;
+  }
+  .dry-body, .dry-canvas {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .dry-canvas {
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+  .dry-folio-wrap, .dry-folio-cover {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .dry-folio-cover {
+    overflow: clip;
+  }
+  .dry-spread {
+    min-width: 0;
+    width: 100%;
+    grid-template-columns: minmax(0, 1fr);
+    overflow: clip;
+  }
+  .dry-page {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .dry-date-hd {
+    flex-wrap: wrap;
+  }
+  .dry-date-left {
+    min-width: 0;
+  }
+  .dry-date-title {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .dry-entry-wrap, .dry-entry-area {
+    max-width: 100%;
+  }
+  .dry-prompt-box, .dry-prompt-text, .dry-caption-bar {
+    overflow-wrap: anywhere;
+  }
+  .dry-prompt-hd, .dry-page-foot {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .dry-shelf-scroll {
+    flex-wrap: wrap;
+    overflow-x: hidden;
+  }
+}
